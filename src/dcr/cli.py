@@ -74,6 +74,40 @@ def _strip_ansi(text: str) -> str:
     return re.sub(r"\x1b\[[0-9;]*m", "", text)
 
 
+def _extract_ask_user_questions(tool_calls_json: str | None) -> list[dict[str, Any]]:
+    """Extract ask_user_question questions from a step's tool_calls_json.
+
+    Returns a list of dicts with keys: ``question``, ``header``, ``options``
+    (list of label strings). Returns empty list if no ask_user_question found.
+    """
+    if not tool_calls_json:
+        return []
+    import json as _json
+    try:
+        calls = _json.loads(tool_calls_json)
+    except (ValueError, TypeError):
+        return []
+    if not isinstance(calls, list):
+        return []
+    questions: list[dict[str, Any]] = []
+    for call in calls:
+        if not isinstance(call, dict):
+            continue
+        if call.get("name") != "ask_user_question":
+            continue
+        args = call.get("arguments") or {}
+        for q in args.get("questions") or []:
+            if not isinstance(q, dict):
+                continue
+            opts = [o.get("label", "?") for o in (q.get("options") or []) if isinstance(o, dict)]
+            questions.append({
+                "question": q.get("question") or "",
+                "header": q.get("header") or "",
+                "options": opts,
+            })
+    return questions
+
+
 # --- Subcommands ---
 
 
@@ -260,6 +294,16 @@ def cmd_show(args: argparse.Namespace) -> int:
             vf = s["variant_field"]
             vf_str = "?" if vf is None else str(vf)
             print(f"  #{s['step_index']:3d}  v={vf_str:>3}  {ts:12s}  {model:10s}  {text}{role_tag}{branch_tag}{flag_str}")
+            # Show ask_user_question questions inline (they live in tool_calls_json)
+            questions = _extract_ask_user_questions(s.get("tool_calls_json"))
+            for q in questions:
+                header = q["header"] or "?"
+                qtext = _truncate(q["question"], 70)
+                nopts = len(q["options"])
+                opt_labels = ", ".join(q["options"][:3])
+                if len(q["options"]) > 3:
+                    opt_labels += ", ..."
+                print(f"         ? [{header}] {qtext} ({nopts} opts: {opt_labels})")
         if len(displayed) > max_show:
             print(f"  ... and {len(displayed) - max_show} more steps")
         print()

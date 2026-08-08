@@ -271,6 +271,108 @@ def test_cli_html(db_path: Path, tmp_path: Path, capsys: pytest.CaptureFixture[s
     assert "myapp" in content
 
 
+@pytest.fixture
+def ask_question_trajectory() -> TrajectoryInfo:
+    """Build a TrajectoryInfo with an ask_user_question tool call."""
+    import json as _json
+    tc_json = _json.dumps([{
+        "id": "tc-001",
+        "name": "ask_user_question",
+        "arguments": {
+            "questions": [
+                {
+                    "question": "Quels champs afficher dans l'UI ?",
+                    "header": "Scope champs",
+                    "options": [
+                        {"label": "5 champs du handoff", "description": "Strictement nom, catégorie, nature, saveur, tropisme."},
+                        {"label": "Tous les champs (9)", "description": "Afficher aussi Syndromes MTC, Actions MTC, Indications MTC."},
+                        {"label": "5 champs + syndromes", "description": "Les 5 du handoff + Syndromes MTC."},
+                    ],
+                },
+                {
+                    "question": "Comment gérer le chargement du JSON ?",
+                    "header": "Chargement JSON",
+                    "options": [
+                        {"label": "fetch() + serveur HTTP", "description": "Utiliser fetch() avec un serveur."},
+                        {"label": "Inline dans <script>", "description": "Embarquer les données en inline."},
+                    ],
+                },
+            ],
+        },
+        "index": 0,
+        "kind": "function",
+    }])
+    return TrajectoryInfo(
+        trajectory_id="traj-ask",
+        cascade_id="cascade-ask",
+        trajectory_type=1,
+        source=2,
+        project_path="/home/user/projects/smoke-test",
+        git_branch="main",
+        model="glm-5-2",
+        steps=[
+            StepInfo(
+                index=0,
+                type=0,
+                status=1,
+                variant_field=19,
+                content_text="Fais le smoke test",
+            ),
+            StepInfo(
+                index=1,
+                type=0,
+                status=1,
+                variant_field=20,
+                content_text="Exploration terminée. Je dois challenge l'utilisateur.",
+                tool_calls_json=tc_json,
+            ),
+        ],
+        checkpoints=[],
+        rounds=[],
+    )
+
+
+@pytest.fixture
+def ask_db_path(tmp_path: Path, ask_question_trajectory: TrajectoryInfo) -> Path:
+    """Create a test DB with an ask_user_question step."""
+    db = tmp_path / "ask.db"
+    idx = Indexer(db_path=db)
+    idx.init_schema()
+    idx.index_trajectory(ask_question_trajectory, cascade_id="cascade-ask")
+    idx.close()
+    return db
+
+
+def test_cli_show_ask_user_question(ask_db_path: Path, capsys: pytest.CaptureFixture[str]):
+    """show displays ask_user_question questions inline."""
+    idx = Indexer(db_path=ask_db_path)
+    convs = idx.list_conversations()
+    idx.close()
+    db_id = convs[0]["id"]
+    ret = main(["--db", str(ask_db_path), "show", str(db_id), "--no-sync"])
+    assert ret == 0
+    out = capsys.readouterr().out
+    # The questions should be visible in the show output
+    assert "Scope champs" in out
+    assert "Quels champs afficher" in out
+    assert "Chargement JSON" in out
+    assert "5 champs du handoff" in out
+    assert "fetch() + serveur HTTP" in out
+
+
+def test_cli_export_ask_user_question(ask_db_path: Path, capsys: pytest.CaptureFixture[str]):
+    """export includes ask_user_question tool call details."""
+    idx = Indexer(db_path=ask_db_path)
+    convs = idx.list_conversations()
+    idx.close()
+    db_id = convs[0]["id"]
+    ret = main(["--db", str(ask_db_path), "export", str(db_id), "--no-sync"])
+    assert ret == 0
+    out = capsys.readouterr().out
+    assert "ask_user_question" in out
+    assert "Quels champs afficher" in out
+
+
 def test_cli_sync(tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch):
     """sync command syncs database."""
     from tests.test_indexer import _make_trajectory_pb
