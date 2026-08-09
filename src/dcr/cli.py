@@ -108,7 +108,90 @@ def _extract_ask_user_questions(tool_calls_json: str | None) -> list[dict[str, A
     return questions
 
 
+def _extract_pending_questions(conv: dict[str, Any]) -> list[dict[str, Any]]:
+    """Extract ask_user_question calls that have no result yet (pending).
+
+    Scans ALL steps (main chain + lateral branches) via ``conv["tool_calls"]``,
+    cross-referenced with ``conv["steps"]`` to recover step_index and
+    on_main_chain. A question is "pending" when its ``result_text`` is empty
+    or indicates rejection/cancellation.
+
+    Returns a list of dicts with keys: ``step_index``, ``on_main_chain``,
+    ``questions`` (list from :func:`_extract_ask_user_questions`).
+    """
+    steps_by_id: dict[int, dict[str, Any]] = {}
+    for s in conv.get("steps") or []:
+        sid = s.get("id")
+        if sid is not None:
+            steps_by_id[sid] = s
+    pending: list[dict[str, Any]] = []
+    for tc in conv.get("tool_calls") or []:
+        if tc.get("tool_name") != "ask_user_question":
+            continue
+        result = (tc.get("result_text") or "").strip()
+        # Pending = no result at all. Rejections ("Tool execution was
+        # rejected", "User canceled") are NOT pending — the user explicitly
+        # declined, so the agent is no longer waiting.
+        if result:
+            continue
+        step = steps_by_id.get(tc.get("step_id"))
+        if step is None:
+            continue
+        questions = _extract_ask_user_questions(step.get("tool_calls_json"))
+        if not questions:
+            # Fallback: parse arguments_json from the tool_calls row.
+            import json as _json
+            try:
+                args = _json.loads(tc.get("arguments_json") or "{}")
+            except (ValueError, TypeError):
+                args = {}
+            questions = []
+            for q in args.get("questions") or []:
+                if not isinstance(q, dict):
+                    continue
+                opts = [o.get("label", "?") for o in (q.get("options") or []) if isinstance(o, dict)]
+                questions.append({
+                    "question": q.get("question") or "",
+                    "header": q.get("header") or "",
+                    "options": opts,
+                })
+        if not questions:
+            continue
+        pending.append({
+            "step_index": step.get("step_index"),
+            "on_main_chain": step.get("on_main_chain"),
+            "questions": questions,
+        })
+    pending.sort(key=lambda p: p["step_index"] or 0)
+    return pending
+
+
 # --- Subcommands ---
+
+
+def _step_has_answered_question(step: dict[str, Any], tool_calls: list[dict[str, Any]]) -> bool:
+    """Check if a step's ask_user_question tool call has a non-pending result.
+
+    Used to decide whether a lateral-branch step holding an ask_user_question
+    should be surfaced in the default main-chain view. If the question has been
+    answered (result_text present and not a rejection), the main-chain twin
+    already shows it and the lateral branch can stay hidden.
+    """
+    sid = step.get("id")
+    if sid is None:
+        return False
+    for tc in tool_calls:
+        if tc.get("step_id") != sid:
+            continue
+        if tc.get("tool_name") != "ask_user_question":
+            continue
+        result = (tc.get("result_text") or "").strip()
+        # Any non-empty result (answer OR rejection) means the question was
+        # processed — the main-chain twin exists and the lateral branch can
+        # stay hidden. Only truly empty results (pending) need surfacing.
+        if result:
+            return True
+    return False
 
 
 def cmd_sync(args: argparse.Namespace) -> int:
@@ -269,8 +352,22 @@ def cmd_show(args: argparse.Namespace) -> int:
         max_show = args.steps if args.steps else 20
         all_steps = conv["steps"]
         # By default, only show main-chain steps. --full-tree shows everything.
+        # Exception: steps holding a pending ask_user_question (no result yet)
+        # are always included even on a lateral branch, because that is the
+        # exact moment the agent is waiting for the user.
+        pending_step_ids = {
+            s.get("id")
+            for s in all_steps
+            if _extract_ask_user_questions(s.get("tool_calls_json"))
+            and not _step_has_answered_question(s, conv.get("tool_calls") or [])
+        }
         if not getattr(args, "full_tree", False):
-            displayed = [s for s in all_steps if s.get("on_main_chain") is None or s.get("on_main_chain") == 1]
+            displayed = [
+                s for s in all_steps
+                if s.get("on_main_chain") is None
+                or s.get("on_main_chain") == 1
+                or s.get("id") in pending_step_ids
+            ]
         else:
             displayed = list(all_steps)
         steps = displayed[:max_show]
@@ -306,6 +403,30 @@ def cmd_show(args: argparse.Namespace) -> int:
                 print(f"         ? [{header}] {qtext} ({nopts} opts: {opt_labels})")
         if len(displayed) > max_show:
             print(f"  ... and {len(displayed) - max_show} more steps")
+        print()
+
+    # Pending questions (scan ALL steps, main chain + lateral branches).
+    # ask_user_question calls without a result are invisible in the default
+    # main-chain view because Devin Local stores them on a lateral branch
+    # (the "twin" node with the result becomes the main-chain tip).
+    pending = _extract_pending_questions(conv)
+    if pending:
+        print(f"Pending questions ({len(pending)}):")
+        for p in pending:
+            si = p["step_index"]
+            on_main = p["on_main_chain"]
+            branch = "" if on_main is None else ("" if on_main else " ~")
+            for q in p["questions"]:
+                header = q["header"] or "?"
+                qtext = _truncate(q["question"], 70)
+                nopts = len(q["options"])
+                opt_labels = ", ".join(q["options"][:3])
+                if len(q["options"]) > 3:
+                    opt_labels += ", ..."
+                print(
+                    f"  step {si:3d}{branch}  ? [{header}] {qtext} "
+                    f"({nopts} opts: {opt_labels})"
+                )
         print()
 
     # Tool calls summary

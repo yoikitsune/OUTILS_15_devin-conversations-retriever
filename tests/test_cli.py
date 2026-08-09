@@ -633,3 +633,277 @@ def test_cli_status_shows_tool_call_count(db_path: Path, capsys: pytest.CaptureF
     out = capsys.readouterr().out
     # The status output should mention tool calls if there are any, or at least not crash
     assert "Conversations:" in out
+
+
+# --- Pending questions tests ---
+
+
+def _ask_user_question_tc(tc_id: str, questions: list[dict]) -> str:
+    """Build a tool_calls_json string for an ask_user_question call."""
+    import json as _json
+    return _json.dumps([{"id": tc_id, "name": "ask_user_question", "arguments": {"questions": questions}}])
+
+
+@pytest.fixture
+def pending_question_db(tmp_path: Path) -> Path:
+    """Create a DB with a pending ask_user_question on a lateral branch.
+
+    Simulates the Devin Local "twin node" pattern:
+    - Step 0: user prompt (main chain)
+    - Step 1: assistant with ask_user_question, on_main_chain=0 (lateral, NO result)
+    - Step 2: assistant with ask_user_question, on_main_chain=1 (main, WITH result)
+    - Step 3: tool result "User answered..." (main chain, child of step 2)
+
+    For the pending case, step 2 and 3 don't exist — only step 1 (lateral, no result).
+    """
+    db = tmp_path / "pending.db"
+    idx = Indexer(db_path=db)
+    idx.init_schema()
+    traj = TrajectoryInfo(
+        trajectory_id="traj-pending",
+        cascade_id="cascade-pending",
+        source_type="devin_local",
+        project_path="/home/user/test",
+        steps=[
+            StepInfo(
+                index=0,
+                variant_field=19,
+                content_text="Pose-moi une question",
+                role="user",
+                on_main_chain=1,
+            ),
+            StepInfo(
+                index=1,
+                variant_field=20,
+                content_text="",
+                role="assistant",
+                on_main_chain=0,  # lateral branch — no twin on main chain
+                tool_calls_json=_ask_user_question_tc("tc-1", [
+                    {
+                        "header": "Choix",
+                        "question": "Quelle option préfères-tu ?",
+                        "options": [
+                            {"label": "Option A", "description": "Première option"},
+                            {"label": "Option B", "description": "Seconde option"},
+                        ],
+                    }
+                ]),
+            ),
+        ],
+    )
+    idx.index_trajectory(traj, cascade_id="cascade-pending")
+    idx.close()
+    return db
+
+
+@pytest.fixture
+def answered_question_db(tmp_path: Path) -> Path:
+    """Create a DB with an answered ask_user_question (twin on main chain)."""
+    db = tmp_path / "answered.db"
+    idx = Indexer(db_path=db)
+    idx.init_schema()
+    traj = TrajectoryInfo(
+        trajectory_id="traj-answered",
+        cascade_id="cascade-answered",
+        source_type="devin_local",
+        project_path="/home/user/test",
+        steps=[
+            StepInfo(
+                index=0,
+                variant_field=19,
+                content_text="Pose-moi une question",
+                role="user",
+                on_main_chain=1,
+            ),
+            StepInfo(
+                index=1,
+                variant_field=20,
+                content_text="",
+                role="assistant",
+                on_main_chain=0,  # lateral twin (no result)
+                tool_calls_json=_ask_user_question_tc("tc-1", [
+                    {
+                        "header": "Choix",
+                        "question": "Quelle option préfères-tu ?",
+                        "options": [{"label": "Option A"}, {"label": "Option B"}],
+                    }
+                ]),
+            ),
+            StepInfo(
+                index=2,
+                variant_field=20,
+                content_text="",
+                role="assistant",
+                on_main_chain=1,  # main chain twin (with result)
+                tool_calls_json=_ask_user_question_tc("tc-1", [
+                    {
+                        "header": "Choix",
+                        "question": "Quelle option préfères-tu ?",
+                        "options": [{"label": "Option A"}, {"label": "Option B"}],
+                    }
+                ]),
+            ),
+            StepInfo(
+                index=3,
+                variant_field=37,
+                content_text="User answered your questions: Option A",
+                role="tool",
+                tool_call_id="tc-1",
+                on_main_chain=1,
+            ),
+        ],
+    )
+    idx.index_trajectory(traj, cascade_id="cascade-answered")
+    idx.close()
+    return db
+
+
+def test_extract_pending_questions_finds_unanswered():
+    """_extract_pending_questions finds ask_user_question with no result."""
+    from dcr.cli import _extract_pending_questions
+    conv = {
+        "steps": [
+            {"id": 1, "step_index": 5, "on_main_chain": 0,
+             "tool_calls_json": _ask_user_question_tc("tc-1", [
+                 {"header": "H", "question": "Q?", "options": [{"label": "A"}, {"label": "B"}]}
+             ])},
+        ],
+        "tool_calls": [
+            {"step_id": 1, "tool_name": "ask_user_question", "result_text": ""},
+        ],
+    }
+    pending = _extract_pending_questions(conv)
+    assert len(pending) == 1
+    assert pending[0]["step_index"] == 5
+    assert pending[0]["on_main_chain"] == 0
+    assert len(pending[0]["questions"]) == 1
+    assert pending[0]["questions"][0]["header"] == "H"
+
+
+def test_extract_pending_questions_skips_answered():
+    """_extract_pending_questions skips questions with a result."""
+    from dcr.cli import _extract_pending_questions
+    conv = {
+        "steps": [
+            {"id": 1, "step_index": 5, "on_main_chain": 1,
+             "tool_calls_json": _ask_user_question_tc("tc-1", [
+                 {"header": "H", "question": "Q?", "options": [{"label": "A"}]}
+             ])},
+        ],
+        "tool_calls": [
+            {"step_id": 1, "tool_name": "ask_user_question",
+             "result_text": "User answered your questions: A"},
+        ],
+    }
+    pending = _extract_pending_questions(conv)
+    assert len(pending) == 0
+
+
+def test_extract_pending_questions_skips_rejected():
+    """_extract_pending_questions treats rejections as not pending."""
+    from dcr.cli import _extract_pending_questions
+    conv = {
+        "steps": [
+            {"id": 1, "step_index": 5, "on_main_chain": 0,
+             "tool_calls_json": _ask_user_question_tc("tc-1", [
+                 {"header": "H", "question": "Q?", "options": [{"label": "A"}]}
+             ])},
+        ],
+        "tool_calls": [
+            {"step_id": 1, "tool_name": "ask_user_question",
+             "result_text": "Tool execution was rejected: User canceled the question"},
+        ],
+    }
+    # Rejected questions are NOT pending (user explicitly declined).
+    pending = _extract_pending_questions(conv)
+    assert len(pending) == 0
+
+
+def test_step_has_answered_question_true():
+    """_step_has_answered_question returns True when result is present."""
+    from dcr.cli import _step_has_answered_question
+    step = {"id": 42}
+    tool_calls = [
+        {"step_id": 42, "tool_name": "ask_user_question",
+         "result_text": "User answered your questions: A"},
+    ]
+    assert _step_has_answered_question(step, tool_calls) is True
+
+
+def test_step_has_answered_question_false_empty():
+    """_step_has_answered_question returns False when result is empty."""
+    from dcr.cli import _step_has_answered_question
+    step = {"id": 42}
+    tool_calls = [
+        {"step_id": 42, "tool_name": "ask_user_question", "result_text": ""},
+    ]
+    assert _step_has_answered_question(step, tool_calls) is False
+
+
+def test_step_has_answered_question_false_no_match():
+    """_step_has_answered_question returns False when step has no ask_user_question."""
+    from dcr.cli import _step_has_answered_question
+    step = {"id": 42}
+    tool_calls = [
+        {"step_id": 99, "tool_name": "ask_user_question", "result_text": "answered"},
+    ]
+    assert _step_has_answered_question(step, tool_calls) is False
+
+
+def test_cli_show_pending_question_section(pending_question_db: Path, capsys: pytest.CaptureFixture[str]):
+    """dcr show displays a 'Pending questions' section for unanswered questions."""
+    idx = Indexer(db_path=pending_question_db)
+    convs = idx.list_conversations()
+    idx.close()
+    db_id = convs[0]["id"]
+    ret = main(["--db", str(pending_question_db), "show", str(db_id), "--no-sync"])
+    assert ret == 0
+    out = capsys.readouterr().out
+    assert "Pending questions (1):" in out
+    assert "[Choix]" in out
+    assert "Quelle option" in out
+    assert "Option A" in out
+
+
+def test_cli_show_pending_question_inline(pending_question_db: Path, capsys: pytest.CaptureFixture[str]):
+    """dcr show includes the lateral-branch step with the pending question in the step list."""
+    idx = Indexer(db_path=pending_question_db)
+    convs = idx.list_conversations()
+    idx.close()
+    db_id = convs[0]["id"]
+    ret = main(["--db", str(pending_question_db), "show", str(db_id), "--no-sync"])
+    assert ret == 0
+    out = capsys.readouterr().out
+    # Step 1 (lateral branch) should appear in the steps list despite on_main_chain=0
+    assert "#  1" in out or "#   1" in out
+    # The inline question marker should appear for step 1
+    assert "? [Choix]" in out
+
+
+def test_cli_show_no_pending_section_when_answered(answered_question_db: Path, capsys: pytest.CaptureFixture[str]):
+    """dcr show does NOT show 'Pending questions' when the question is answered."""
+    idx = Indexer(db_path=answered_question_db)
+    convs = idx.list_conversations()
+    idx.close()
+    db_id = convs[0]["id"]
+    ret = main(["--db", str(answered_question_db), "show", str(db_id), "--no-sync"])
+    assert ret == 0
+    out = capsys.readouterr().out
+    assert "Pending questions" not in out
+    # But the question should still appear inline on the main-chain step
+    assert "? [Choix]" in out
+
+
+def test_cli_show_answered_lateral_step_hidden(answered_question_db: Path, capsys: pytest.CaptureFixture[str]):
+    """dcr show hides the lateral twin when the main-chain twin exists (no duplicate)."""
+    idx = Indexer(db_path=answered_question_db)
+    convs = idx.list_conversations()
+    idx.close()
+    db_id = convs[0]["id"]
+    ret = main(["--db", str(answered_question_db), "show", str(db_id), "--no-sync"])
+    assert ret == 0
+    out = capsys.readouterr().out
+    # Step 1 (lateral, on_main_chain=0) should NOT appear — its twin (step 2) is on main chain
+    lines = out.split("\n")
+    step1_lines = [l for l in lines if "#   1" in l or "#  1" in l]
+    assert len(step1_lines) == 0, f"Step 1 (lateral twin) should be hidden, found: {step1_lines}"
