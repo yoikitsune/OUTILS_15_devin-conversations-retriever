@@ -1,6 +1,6 @@
 # docs/index.md — Source-of-Truth Router
 
-> Last updated: 2026-08-03 (ADR-0008 — migration to XDG-convention skill paths)
+> Last updated: 2026-08-09 (ADR-0009 — export modes based on usage audit)
 
 ## Project
 
@@ -17,6 +17,7 @@ Windsurf/Devin Desktop stores conversation histories locally. Cascade uses encry
 | [`/AGENTS.md`](../AGENTS.md) | Entry point for AI agents — stack, structure, conventions | First — always |
 | [`/progress.md`](../progress.md) | Living status board — what's done, in progress, blocked | Every session start |
 | [`/docs/architecture.md`](architecture.md) | Technical architecture — modules, data flow, schemas | Before touching code |
+| [`/docs/export-modes-audit.md`](export-modes-audit.md) | Audit of 24 conversations using `dcr export` — usage patterns, friction, mode derivation | Before implementing ADR-0009 |
 | [`/docs/decisions/`](decisions/) | Architecture Decision Records (ADRs) | When questioning a design choice |
 | [`/.devin/AGENTS.md`](../.devin/AGENTS.md) | Cascade-specific instructions | When working inside Windsurf |
 
@@ -47,6 +48,7 @@ Windsurf/Devin Desktop stores conversation histories locally. Cascade uses encry
 | [ADR-0006](decisions/0006-devin-local-schema-compat.md) | Devin Local schema compatibility strategy | Accepted |
 | [ADR-0007](decisions/0007-skill-distribution-symlinks.md) | Skill distribution via symlinks (global rule removal) | Accepted (path amended by ADR-0008) |
 | [ADR-0008](decisions/0008-migrate-xdg-skill-paths.md) | Migration to XDG-convention skill paths | Accepted |
+| [ADR-0009](decisions/0009-export-modes.md) | Export modes based on usage audit | Accepted (implementation pending) |
 
 ## Verification
 

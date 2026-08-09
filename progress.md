@@ -1,8 +1,12 @@
 # progress.md — Living Status Board
 
-> Last updated: 2026-08-03 (ADR-0008 — migration to XDG-convention skill paths)
+> Last updated: 2026-08-09 (ADR-0009 — export modes based on usage audit)
 
-## Current Phase: Post-M8 — Skill Distribution (ADR-0007 + ADR-0008)
+## Current Phase: Post-M8 — Export Modes (ADR-0009)
+
+M2–M6 complete. M7 (MCP server) rejected (ADR-0004). M8 complete (all phases). ADR-0007 + ADR-0008 (skill distribution + XDG paths) done.
+
+**ADR-0009** (2026-08-09): export modes based on usage audit — audit of 24 conversations using `dcr` revealed 88% of exports are filtered by the agent with shell pipes (`head`, `sed -n`, `grep`, `wc`). Four modes introduced: `dialogue` (default for stdout), `audit`, `summary`, `full` (default for `-o`). Root cause: `session_summary` in checkpoints represents 70–90% of export size (O(N²) growth). Full audit: `docs/export-modes-audit.md`. **Implementation pending.**
 
 M2–M6 complete. M7 (MCP server) rejected (ADR-0004). M8 complete (all phases). **ADR-0007** (2026-08-02): skill distribution via symlinks — `scripts/install-skills.sh` (Linux/macOS) and `scripts/install-skills.ps1` (Windows junctions) created, `dcr-conversation` skill globally installed via symlink, `global_rules.md` deleted (project-specific awareness replaced by skill tier-1 description), ID confusion warning added to `dcr show/export --help`. 35 CLI tests passing.
 
@@ -22,6 +26,7 @@ M2–M6 complete. M7 (MCP server) rejected (ADR-0004). M8 complete (all phases).
 | M6 | CLI interface (`dcr`) + tests | Completed | 2026-07-26 — 7 subcommands (sync, search, list, show, export, status, html), auto-sync, prefix resolution, numeric DB id, --project filter on list, 31 tests |
 | M7 | MCP server (`server.py`) + tests | Rejected | CLI over MCP — voir ADR-0004. Coût token permanent pour usage occasionnel, 0/9 critères favorables au MCP |
 | M8 | Devin Local integration (Phase 1A) + Cascade enrichment (Phase 1B, cancelled) + Enrichment (Phase 2) + Schema resilience (Phase 3) + @conversation skill (Phase 4) | **Completed** | 2026-07-31 — Phase 1A: `devin_local.py`, schéma unifié, sync() auto-dispatch, 53 tests. Phase 2: `tool_calls` table + FTS5, `--source-type`, `--full-tree`, thinking/tool_calls display, 14 tests. Phase 3: `dcr status` schema version, `check_devin_schema.py`, `test_schema_compat.py` (17 tests, CI tripwire), ADR-0006. Phase 4: `@conversation` skill (`dcr-conversation/SKILL.md`), `global_rules.md` update, 12 tests. **220 tests total**. Phase 1B **annulée**. **M8 complet.** |
+| M9 | Export modes (ADR-0009) | **Planned** | 2026-08-09 — ADR-0009 accepted. Four modes: `dialogue` (default stdout), `audit`, `summary`, `full` (default `-o`). Based on audit of 24 conversations (`docs/export-modes-audit.md`). Implementation pending. |
 
 > Tests are integrated into each milestone (M2–M7), not a separate milestone.
 

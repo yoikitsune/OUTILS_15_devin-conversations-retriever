@@ -361,12 +361,12 @@ def test_cli_show_ask_user_question(ask_db_path: Path, capsys: pytest.CaptureFix
 
 
 def test_cli_export_ask_user_question(ask_db_path: Path, capsys: pytest.CaptureFixture[str]):
-    """export includes ask_user_question tool call details."""
+    """export --mode full includes ask_user_question tool call details."""
     idx = Indexer(db_path=ask_db_path)
     convs = idx.list_conversations()
     idx.close()
     db_id = convs[0]["id"]
-    ret = main(["--db", str(ask_db_path), "export", str(db_id), "--no-sync"])
+    ret = main(["--db", str(ask_db_path), "export", str(db_id), "--no-sync", "--mode", "full"])
     assert ret == 0
     out = capsys.readouterr().out
     assert "ask_user_question" in out
@@ -444,22 +444,36 @@ def test_cli_html_real(real_db: Path | None, tmp_path: Path, capsys: pytest.Capt
 
 
 def test_cli_export(db_path: Path, capsys: pytest.CaptureFixture[str]):
-    """export command outputs structured markdown to stdout."""
+    """export command defaults to dialogue mode on stdout (ADR-0009)."""
     ret = main(["--db", str(db_path), "export", "cascade-001", "--no-sync"])
     assert ret == 0
     out = capsys.readouterr().out
     assert "# " in out
     assert "cascade-001" in out
     assert "Round" in out
-    assert "user_input" in out
-    assert "planner_response" in out
+    assert "How do I parse protobuf" in out
+    # Dialogue mode: no checkpoints, no thinking, no tool calls
+    assert "## Checkpoints" not in out
+    assert "<details>" not in out
+    assert "Mode**: dialogue" in out
+
+
+def test_cli_export_full_mode(db_path: Path, capsys: pytest.CaptureFixture[str]):
+    """export --mode full includes checkpoints and all details."""
+    ret = main(["--db", str(db_path), "export", "cascade-001", "--no-sync", "--mode", "full"])
+    assert ret == 0
+    out = capsys.readouterr().out
+    assert "# " in out
+    assert "cascade-001" in out
+    assert "Round" in out
     assert "How do I parse protobuf" in out
     assert "## Checkpoints" in out
     assert "User intent" in out
+    assert "Session summary" in out
 
 
 def test_cli_export_to_file(db_path: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]):
-    """export with -o writes markdown to file."""
+    """export with -o defaults to full mode and writes markdown to file (ADR-0009)."""
     out_file = tmp_path / "export" / "conv.md"
     ret = main(["--db", str(db_path), "export", "cascade-001", "-o", str(out_file), "--no-sync"])
     assert ret == 0
@@ -468,6 +482,9 @@ def test_cli_export_to_file(db_path: Path, tmp_path: Path, capsys: pytest.Captur
     assert "cascade-001" in content
     assert "Round" in content
     assert "How do I parse protobuf" in content
+    # -o defaults to full mode — checkpoints should be present
+    assert "## Checkpoints" in content
+    assert "Session summary" in content
     out = capsys.readouterr().out
     assert "Exported to" in out
 
@@ -499,11 +516,69 @@ def test_cli_export_real(real_db: Path | None, capsys: pytest.CaptureFixture[str
     if not convs:
         pytest.skip("No conversations in real DB")
     cascade_id = convs[0]["cascade_id"]
-    ret = main(["--db", str(real_db), "export", cascade_id, "--no-sync"])
+    ret = main(["--db", str(real_db), "export", cascade_id, "--no-sync", "--mode", "full"])
     assert ret == 0
     out = capsys.readouterr().out
     assert "# " in out
     assert "Round" in out or "Steps" in out
+
+
+# --- ADR-0009: Export modes tests ---
+
+
+def test_cli_export_dialogue_mode(db_path: Path, capsys: pytest.CaptureFixture[str]):
+    """dialogue mode (default for stdout) shows only user/assistant text."""
+    ret = main(["--db", str(db_path), "export", "cascade-001", "--no-sync", "--mode", "dialogue"])
+    assert ret == 0
+    out = capsys.readouterr().out
+    # Content is present
+    assert "How do I parse protobuf" in out
+    assert "You can use the protobuf library" in out
+    # No thinking, tool calls, or checkpoints
+    assert "<details>" not in out
+    assert "Tool call" not in out
+    assert "## Checkpoints" not in out
+    assert "Session summary" not in out
+    # Mode is indicated in header
+    assert "Mode**: dialogue" in out
+
+
+def test_cli_export_dialogue_default_stdout(db_path: Path, capsys: pytest.CaptureFixture[str]):
+    """export without --mode defaults to dialogue on stdout."""
+    ret = main(["--db", str(db_path), "export", "cascade-001", "--no-sync"])
+    assert ret == 0
+    out = capsys.readouterr().out
+    assert "Mode**: dialogue" in out
+    assert "## Checkpoints" not in out
+
+
+def test_cli_export_full_default_file(db_path: Path, tmp_path: Path):
+    """export without --mode defaults to full when -o is specified."""
+    out_file = tmp_path / "conv.md"
+    ret = main(["--db", str(db_path), "export", "cascade-001", "-o", str(out_file), "--no-sync"])
+    assert ret == 0
+    content = out_file.read_text(encoding="utf-8")
+    # Full mode: no "Mode" line in header, checkpoints present
+    assert "Mode**" not in content
+    assert "## Checkpoints" in content
+
+
+def test_cli_export_dialogue_excludes_non_dialogue_steps(
+    ask_db_path: Path, capsys: pytest.CaptureFixture[str]
+):
+    """dialogue mode excludes run_command, command_result, and checkpoint steps."""
+    idx = Indexer(db_path=ask_db_path)
+    convs = idx.list_conversations()
+    idx.close()
+    db_id = convs[0]["id"]
+    ret = main(["--db", str(ask_db_path), "export", str(db_id), "--no-sync", "--mode", "dialogue"])
+    assert ret == 0
+    out = capsys.readouterr().out
+    # Tool calls should not appear in dialogue mode
+    assert "ask_user_question" not in out
+    assert "Tool call" not in out
+    # But user/assistant text should be present
+    assert "Fais le smoke test" in out
 
 
 # --- Phase 2 tests ---

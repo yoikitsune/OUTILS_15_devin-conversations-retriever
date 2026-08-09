@@ -72,17 +72,21 @@ dcr search "file_path" -s tool_calls
 Une fois la conversation identifiée (par son ID numérique dans la liste de résultats) :
 
 ```bash
-# Aperçu rapide (main chain only, 20 steps)
-dcr show <ID>
-
-# Aperçu avec branches latérales (regenerations, prompts édités)
-dcr show <ID> --full-tree --steps 50
-
-# Export complet en markdown (thinking + tool_calls + checkpoints)
+# Export en mode dialogue (DÉFAUT pour stdout) — prompts user + réponses assistant seulement
+# Pas de thinking, pas de tool calls, pas de checkpoints. Compact, adapté au contexte.
 dcr export <ID>
 
-# Export avec branches
+# Export complet (thinking + tool_calls + checkpoints) — explicite car le défaut stdout est dialogue
+dcr export <ID> --mode full
+
+# Export complet vers fichier (le défaut -o est full)
+dcr export <ID> -o /tmp/conv.md
+
+# Export avec branches latérales (regenerations, prompts édités)
 dcr export <ID> --full-tree
+
+# Aperçu rapide terminal (main chain only, 20 steps)
+dcr show <ID>
 ```
 
 ### Étape 4 : Injecter le contexte
@@ -90,8 +94,17 @@ dcr export <ID> --full-tree
 Selon la demande de l'utilisateur :
 
 - **Résumé court** : injecter le titre + les 3-5 premiers résultats de `dcr search` (snippets)
-- **Contexte complet** : injecter le `dcr export` (markdown avec thinking, tool_calls, checkpoints)
-- **Conversation spécifique** : injecter le `dcr show` (aperçu structuré)
+- **Reprendre le travail / comparer** : injecter le `dcr export <ID>` (mode dialogue par défaut — prompts et réponses uniquement)
+- **Analyser / auditer une conversation** : injecter le `dcr export <ID> --mode full` (thinking + tool_calls + checkpoints)
+- **Conversation spécifique (aperçu)** : injecter le `dcr show <ID>` (aperçu terminal structuré)
+
+**Choix du mode d'export** (ADR-0009) :
+
+| Besoin | Mode | Commande |
+|---|---|---|
+| Reprendre le travail, comparer, retrouver le fil | `dialogue` (défaut stdout) | `dcr export <ID>` |
+| Analyser, auditer, debugger une conversation | `full` | `dcr export <ID> --mode full` |
+| Exporter pour traitement externe (fichier) | `full` (défaut -o) | `dcr export <ID> -o file.md` |
 
 **Format d'injection** :
 
@@ -117,8 +130,10 @@ Selon la demande de l'utilisateur :
 | `dcr list --source-type devin_local` | Lister par source | Filtrer par source |
 | `dcr show <ID>` | Aperçu d'une conversation | Étape 3 — aperçu rapide |
 | `dcr show <ID> --full-tree` | Toutes les steps (branches) | Étape 3 — voir les regenerations |
-| `dcr export <ID>` | Export markdown complet | Étape 3 — thinking + tool_calls + checkpoints |
-| `dcr export <ID> --full-tree` | Export avec branches | Étape 3 — tout inclure |
+| `dcr export <ID>` | Export dialogue (défaut stdout) — user + assistant | Étape 3 — reprendre, comparer |
+| `dcr export <ID> --mode full` | Export complet — thinking + tools + checkpoints | Étape 3 — analyser, auditer |
+| `dcr export <ID> -o file.md` | Export complet vers fichier (défaut -o = full) | Étape 3 — traitement externe |
+| `dcr export <ID> --full-tree` | Export avec branches latérales | Étape 3 — tout inclure |
 | `dcr status` | Stats de l'archive | Vérifier l'état de l'archive |
 
 ## IDs : ce qu'il faut savoir

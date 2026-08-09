@@ -402,6 +402,34 @@ def _export_step(s: dict, add: callable) -> None:
             add()
 
 
+# Steps included in dialogue mode: user prompts and assistant responses only.
+_DIALOGUE_VARIANTS = frozenset({VARIANT_USER_INPUT, VARIANT_PLANNER_RESPONSE})
+
+
+def _export_step_dialogue(s: dict, add: callable) -> None:
+    """Export a single step in dialogue mode — content text only, no thinking or tool calls.
+
+    Only ``user_input`` and ``planner_response`` steps are included (ADR-0009).
+    """
+    role = s.get("role") or ""
+    if role == "user":
+        label = "User"
+    elif role == "assistant":
+        label = "Assistant"
+    else:
+        vlabel = _VARIANT_LABELS.get(s["variant_field"], f"variant_{s['variant_field']}")
+        label = vlabel
+    add(f"### {label} (step {s['step_index']})")
+    add()
+
+    text = (s["content_text"] or "").strip()
+    if text:
+        add(text)
+    else:
+        add("*(empty)*")
+    add()
+
+
 def cmd_export(args: argparse.Namespace) -> int:
     """Export a conversation as structured markdown."""
     idx = Indexer(db_path=args.db_path)
@@ -415,19 +443,22 @@ def cmd_export(args: argparse.Namespace) -> int:
         print(f"Conversation '{args.cascade_id}' not found.")
         return 1
 
+    # Resolve mode: explicit --mode wins; otherwise dialogue for stdout, full for -o (ADR-0009)
+    mode = getattr(args, "mode", None) or ("full" if args.output else "dialogue")
+
     lines: list[str] = []
 
     def _add(text: str = "") -> None:
         lines.append(text)
 
-    # Header
+    # Header (shared across all modes)
     src = conv.get("source_type") or "cascade"
     _add(f"# {conv['title'] or conv['cascade_id']}")
     _add()
     _add(f"- **ID**: `{conv['cascade_id']}` (source: {src})")
     if src == "devin_local":
-        mode = conv.get("agent_mode") or "—"
-        _add(f"- **Agent mode**: {mode}")
+        agent_mode = conv.get("agent_mode") or "—"
+        _add(f"- **Agent mode**: {agent_mode}")
         credit = conv.get("credit_cost")
         acu = conv.get("acu_cost")
         if credit is not None or acu is not None:
@@ -438,6 +469,8 @@ def cmd_export(args: argparse.Namespace) -> int:
     _add(f"- **Created**: {_fmt_ts(conv['created_at'])}")
     _add(f"- **Updated**: {_fmt_ts(conv['updated_at'])}")
     _add(f"- **Steps**: {conv['step_count']} | **Rounds**: {conv['round_count']} | **Checkpoints**: {conv['checkpoint_count']}")
+    if mode != "full":
+        _add(f"- **Mode**: {mode}")
     _add()
     _add("---")
     _add()
@@ -451,74 +484,10 @@ def cmd_export(args: argparse.Namespace) -> int:
         exported_steps = list(all_steps)
     steps_by_index = {s["step_index"]: s for s in exported_steps}
 
-    # Rounds with their steps
-    rounds = conv.get("rounds", [])
-    if rounds:
-        for rnd in rounds:
-            _add(f"## Round {rnd['round_number']}")
-            _add()
-            prompt = (rnd["prompt"] or "").strip()
-            if prompt:
-                _add(f"**User prompt:**")
-                _add()
-                _add(prompt)
-                _add()
-
-            start = rnd["start_step"]
-            end = rnd["end_step"]
-            round_steps = [
-                steps_by_index[i]
-                for i in range(start, end + 1)
-                if i in steps_by_index
-            ]
-
-            if round_steps:
-                for s in round_steps:
-                    _export_step(s, _add)
+    if mode == "dialogue":
+        _export_dialogue(conv, exported_steps, steps_by_index, _add)
     else:
-        # No rounds — just dump all (filtered) steps
-        _add("## Steps")
-        _add()
-        for s in exported_steps:
-            _export_step(s, _add)
-
-    # Checkpoints
-    checkpoints = conv.get("checkpoints", [])
-    if checkpoints:
-        _add("---")
-        _add()
-        _add("## Checkpoints")
-        _add()
-        for cp in checkpoints:
-            _add(f"### Checkpoint at step {cp['step_index']}")
-            _add()
-            if cp.get("user_intent"):
-                _add(f"**User intent:**")
-                _add()
-                _add(cp["user_intent"])
-                _add()
-            if cp.get("session_summary"):
-                _add(f"**Session summary:**")
-                _add()
-                _add(cp["session_summary"])
-                _add()
-            if cp.get("code_change_summary"):
-                _add(f"**Code changes:**")
-                _add()
-                _add(cp["code_change_summary"])
-                _add()
-            if cp.get("memory_summary"):
-                _add(f"**Memory:**")
-                _add()
-                _add(cp["memory_summary"])
-                _add()
-            if cp.get("edited_files"):
-                _add(f"**Edited files:**")
-                _add()
-                for f in cp["edited_files"].split("\n"):
-                    if f.strip():
-                        _add(f"- `{f.strip()}`")
-                _add()
+        _export_full(conv, exported_steps, steps_by_index, _add)
 
     output = "\n".join(lines)
 
@@ -531,6 +500,129 @@ def cmd_export(args: argparse.Namespace) -> int:
         print(output)
 
     return 0
+
+
+def _export_dialogue(
+    conv: dict,
+    exported_steps: list[dict],
+    steps_by_index: dict[int, dict],
+    add: callable,
+) -> None:
+    """Export conversation in dialogue mode — user prompts and assistant responses only.
+
+    No thinking, no tool calls, no checkpoints (ADR-0009).
+    """
+    dialogue_steps = [s for s in exported_steps if s["variant_field"] in _DIALOGUE_VARIANTS]
+
+    rounds = conv.get("rounds", [])
+    if rounds:
+        for rnd in rounds:
+            add(f"## Round {rnd['round_number']}")
+            add()
+            prompt = (rnd["prompt"] or "").strip()
+            if prompt:
+                add(f"**User prompt:**")
+                add()
+                add(prompt)
+                add()
+
+            start = rnd["start_step"]
+            end = rnd["end_step"]
+            round_steps = [
+                steps_by_index[i]
+                for i in range(start, end + 1)
+                if i in steps_by_index and steps_by_index[i]["variant_field"] in _DIALOGUE_VARIANTS
+            ]
+
+            if round_steps:
+                for s in round_steps:
+                    _export_step_dialogue(s, add)
+    else:
+        # No rounds — just dump dialogue steps
+        add("## Dialogue")
+        add()
+        for s in dialogue_steps:
+            _export_step_dialogue(s, add)
+
+
+def _export_full(
+    conv: dict,
+    exported_steps: list[dict],
+    steps_by_index: dict[int, dict],
+    add: callable,
+) -> None:
+    """Export conversation in full mode — all steps, thinking, tool calls, checkpoints.
+
+    This is the original export behaviour (pre-ADR-0009).
+    """
+    # Rounds with their steps
+    rounds = conv.get("rounds", [])
+    if rounds:
+        for rnd in rounds:
+            add(f"## Round {rnd['round_number']}")
+            add()
+            prompt = (rnd["prompt"] or "").strip()
+            if prompt:
+                add(f"**User prompt:**")
+                add()
+                add(prompt)
+                add()
+
+            start = rnd["start_step"]
+            end = rnd["end_step"]
+            round_steps = [
+                steps_by_index[i]
+                for i in range(start, end + 1)
+                if i in steps_by_index
+            ]
+
+            if round_steps:
+                for s in round_steps:
+                    _export_step(s, add)
+    else:
+        # No rounds — just dump all (filtered) steps
+        add("## Steps")
+        add()
+        for s in exported_steps:
+            _export_step(s, add)
+
+    # Checkpoints
+    checkpoints = conv.get("checkpoints", [])
+    if checkpoints:
+        add("---")
+        add()
+        add("## Checkpoints")
+        add()
+        for cp in checkpoints:
+            add(f"### Checkpoint at step {cp['step_index']}")
+            add()
+            if cp.get("user_intent"):
+                add(f"**User intent:**")
+                add()
+                add(cp["user_intent"])
+                add()
+            if cp.get("session_summary"):
+                add(f"**Session summary:**")
+                add()
+                add(cp["session_summary"])
+                add()
+            if cp.get("code_change_summary"):
+                add(f"**Code changes:**")
+                add()
+                add(cp["code_change_summary"])
+                add()
+            if cp.get("memory_summary"):
+                add(f"**Memory:**")
+                add()
+                add(cp["memory_summary"])
+                add()
+            if cp.get("edited_files"):
+                add(f"**Edited files:**")
+                add()
+                for f in cp["edited_files"].split("\n"):
+                    if f.strip():
+                        add(f"- `{f.strip()}`")
+                add()
 
 
 def cmd_status(args: argparse.Namespace) -> int:
@@ -764,6 +856,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_export.add_argument("cascade_id", help="Cascade UUID, prefix, or numeric DB id")
     p_export.add_argument("-o", "--output", default=None, help="Output file path (default: stdout)")
+    p_export.add_argument("--mode", default=None, choices=["dialogue", "audit", "summary", "full"],
+                          help="Export mode: dialogue (user+assistant text only, default for stdout), "
+                               "audit (thinking+tools, no session_summary), "
+                               "summary (metadata+last checkpoint), "
+                               "full (everything, default for -o). See ADR-0009.")
     p_export.add_argument("--full-tree", dest="full_tree", action="store_true",
                           help="Export all steps including lateral branches (on_main_chain=0)")
     p_export.add_argument("--no-sync", action="store_true", help="Skip auto-sync before exporting")
