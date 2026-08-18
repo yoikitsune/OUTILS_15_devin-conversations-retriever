@@ -443,6 +443,41 @@ def test_cli_html_real(real_db: Path | None, tmp_path: Path, capsys: pytest.Capt
     assert "Conversations Overview" in content
 
 
+def test_cli_serve_help(capsys: pytest.CaptureFixture[str]):
+    """serve --help lists the serve subcommand and its args."""
+    with pytest.raises(SystemExit):
+        main(["serve", "--help"])
+    out = capsys.readouterr().out
+    assert "serve" in out
+    for flag in ("--port", "--host", "--allow-network", "--no-sync", "--open"):
+        assert flag in out
+
+
+def test_cli_serve_args_parsed():
+    """serve subparser parses all args with correct defaults."""
+    from dcr.cli import build_parser
+
+    parser = build_parser()
+    # Defaults
+    args = parser.parse_args(["serve"])
+    assert args.command == "serve"
+    assert args.port == 8765
+    assert args.host == "127.0.0.1"
+    assert args.allow_network is False
+    assert args.no_sync is False
+    assert args.open is False
+    # Explicit
+    args = parser.parse_args([
+        "serve", "--port", "9000", "--host", "0.0.0.0",
+        "--allow-network", "--no-sync", "--open",
+    ])
+    assert args.port == 9000
+    assert args.host == "0.0.0.0"
+    assert args.allow_network is True
+    assert args.no_sync is True
+    assert args.open is True
+
+
 def test_cli_export(db_path: Path, capsys: pytest.CaptureFixture[str]):
     """export command defaults to dialogue mode on stdout (ADR-0009)."""
     ret = main(["--db", str(db_path), "export", "cascade-001", "--no-sync"])

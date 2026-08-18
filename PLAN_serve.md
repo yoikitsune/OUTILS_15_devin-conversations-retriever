@@ -84,11 +84,17 @@ avec un bouton Refresh qui re-synchronise et met à jour le tableau sans reload.
   **Verrou de concurrence** : `threading.Lock` autour du bloc
   `sync()` + `list_conversations` (empêche double-sync parallèle sous
   `ThreadingHTTPServer`). Gère erreurs (500 + message JSON).
-- [ ] 1.5 Page HTML servie par `GET /` : tableau pré-rendu au chargement (pas
-  de fetch initial) + bouton "Refresh" (barre en haut). JS :
+- [ ] 1.5 Page HTML servie par `GET /` : **sync + re-render à chaque requête**
+  (un reload navigateur F5 déclenche un sync complet, pas juste une relecture
+  DB) + bouton "Refresh" (barre en haut). JS :
   `fetch('/api/conversations')` → re-construit `<tbody>` à partir du JSON.
   Indicateur de chargement pendant le fetch (bouton désactivé + "Syncing...").
   Tri colonnes réinitialisé au refresh (voir clarify Q1).
+  **Ajustement (session 2026-08-18)** : la page n'est plus un snapshot figé
+  au démarrage — `GET /` sync + lit la DB à chaque hit pour qu'un reload
+  navigateur reflète toujours les dernières sources. Le bouton Refresh fait
+  la même chose (sync via `/api/conversations`) mais met à jour le tableau
+  sans reload. Les deux partagent le même verrou anti-double-sync.
 - [ ] 1.6 Ajouter sous-commande `serve` dans `cli.py` (`cmd_serve`) : args
   `--port` (défaut 8765), `--host` (défaut 127.0.0.1), `--allow-network`
   (opt-in non-loopback + warning), `--no-sync`, `--open` (ouvre navigateur via

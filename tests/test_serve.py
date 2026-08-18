@@ -1,0 +1,388 @@
+"""Tests for dcr.serve — local HTTP server (ADR-0010).
+
+Uses only the stdlib (``urllib.request``, ``http.server``) — zero new
+dependency. The server is started on port 0 (ephemeral) in a background
+thread; the effective port is read from ``server.server_address[1]``.
+
+``dcr.devin_local.DEFAULT_DEVIN_LOCAL_DB`` is monkeypatched to a non-existent
+path (same pattern as ``tests/test_cli.py::test_cli_sync``) so the real
+sessions.db is never indexed during tests.
+"""
+
+from __future__ import annotations
+
+import json
+import threading
+import time
+import urllib.request
+import urllib.error
+from http.server import ThreadingHTTPServer
+from pathlib import Path
+
+import pytest
+
+from dcr.indexer import Indexer
+from dcr.parser import (
+    CheckpointInfo,
+    RoundInfo,
+    StepInfo,
+    TrajectoryInfo,
+)
+from dcr.serve import create_server, make_handler, validate_host
+
+
+# --- Fixtures ---
+
+
+@pytest.fixture
+def sample_trajectory() -> TrajectoryInfo:
+    """Build a sample TrajectoryInfo with searchable content."""
+    return TrajectoryInfo(
+        trajectory_id="traj-serve-001",
+        cascade_id="cascade-serve-001",
+        trajectory_type=1,
+        source=2,
+        project_path="/home/user/projects/serveapp",
+        git_branch="main",
+        model="glm-5-2",
+        steps=[
+            StepInfo(
+                index=0,
+                type=0,
+                status=1,
+                variant_field=19,
+                content_text="How do I parse protobuf in Python?",
+            ),
+            StepInfo(
+                index=1,
+                type=0,
+                status=1,
+                variant_field=20,
+                content_text="You can use the protobuf library for wire format parsing.",
+            ),
+        ],
+        checkpoints=[
+            CheckpointInfo(
+                step_index=1,
+                user_intent="Protobuf Parsing Guide\nUser wants to parse protobuf data",
+                session_summary="Explained protobuf wire format",
+                conversation_title="",
+            ),
+        ],
+        rounds=[
+            RoundInfo(
+                round_number=1,
+                prompt="How do I parse protobuf in Python?",
+                start_step=0,
+                end_step=1,
+            ),
+        ],
+    )
+
+
+@pytest.fixture
+def serve_db(tmp_path: Path, sample_trajectory: TrajectoryInfo) -> Path:
+    """Create a test DB with one indexed conversation."""
+    db = tmp_path / "serve.db"
+    idx = Indexer(db_path=db)
+    idx.init_schema()
+    idx.index_trajectory(sample_trajectory, cascade_id="cascade-serve-001")
+    idx.close()
+    return db
+
+
+@pytest.fixture(autouse=True)
+def isolate_sources(tmp_path: Path, monkeypatch):
+    """Isolate sync from real Cascade .pb files and real sessions.db.
+
+    Without this, ``sync()`` picks up the user's real ``~/.codeium/windsurf/
+    cascade/*.pb`` (this machine has them) and the test DB gets polluted with
+    real conversations. Same pattern as ``tests/test_cli.py::test_cli_sync``.
+    """
+    import dcr.indexer as indexer_mod
+
+    monkeypatch.setattr(indexer_mod, "DEFAULT_CASCADE_DIR", tmp_path / "no-cascade")
+    monkeypatch.setattr("dcr.devin_local.DEFAULT_DEVIN_LOCAL_DB", "/nonexistent/dl.db")
+
+
+class _ServerCtx:
+    """Context manager holding a running ``ThreadingHTTPServer``."""
+
+    def __init__(self, server: ThreadingHTTPServer) -> None:
+        self.server = server
+        self.port = server.server_address[1]
+        self.base = f"http://127.0.0.1:{self.port}"
+        self._thread = threading.Thread(target=server.serve_forever, daemon=True)
+
+    def __enter__(self) -> "_ServerCtx":
+        self._thread.start()
+        # Give the thread a moment to enter serve_forever.
+        time.sleep(0.05)
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        self.server.shutdown()
+        self.server.server_close()
+        self._thread.join(timeout=5)
+
+    def get(self, path: str) -> urllib.response.addinfourl:
+        req = urllib.request.Request(self.base + path, method="GET")
+        return urllib.request.urlopen(req, timeout=5)
+
+
+def _start_server(db_path: Path | str) -> _ServerCtx:
+    server = create_server(host="127.0.0.1", port=0, db_path=db_path)
+    return _ServerCtx(server)
+
+
+# --- Routing ---
+
+
+def test_serve_root_serves_html_page(serve_db: Path):
+    """GET / re-renders the overview page from the DB (200, text/html)."""
+    with _start_server(serve_db) as ctx:
+        resp = ctx.get("/")
+        assert resp.status == 200
+        assert "text/html" in resp.headers.get("Content-Type", "")
+        body = resp.read().decode("utf-8")
+        # Page is rendered from the DB → contains the indexed conversation.
+        assert "Conversations Overview" in body
+        assert "cascade-serve-001" in body
+        assert "serveapp" in body
+        # Refresh button is present (serve mode).
+        assert "Refresh" in body
+
+
+def test_serve_root_syncs_and_reflects_new_source(tmp_path: Path, monkeypatch):
+    """GET / syncs + re-renders — a new .pb file added after startup shows up
+    on the next GET / (browser reload triggers a sync, not just a DB read).
+
+    This is the regression test for the "page figée au démarrage" bug: a
+    browser reload (F5) must always reflect the latest sources, not a
+    snapshot taken at server startup.
+    """
+    from tests.test_indexer import _make_trajectory_pb
+    import dcr.indexer as indexer_mod
+
+    fake_cascade = tmp_path / "fake-cascade"
+    fake_cascade.mkdir()
+    monkeypatch.setattr(indexer_mod, "DEFAULT_CASCADE_DIR", fake_cascade)
+    monkeypatch.setattr("dcr.devin_local.DEFAULT_DEVIN_LOCAL_DB", "/nonexistent/dl.db")
+
+    # One .pb file at startup.
+    (fake_cascade / "serve-root-001.pb").write_bytes(
+        _make_trajectory_pb("serve-root-001", prompt="first", title="First Conversation")
+    )
+    db = tmp_path / "root-sync.db"
+    idx = Indexer(db_path=db)
+    idx.init_schema()
+    idx.sync()
+    idx.close()
+
+    with _start_server(db) as ctx:
+        # First GET /: 1 conversation.
+        body1 = ctx.get("/").read().decode("utf-8")
+        assert "serve-root-001" in body1
+        assert "serve-root-002" not in body1
+
+        # Add a second .pb file (new source on disk).
+        (fake_cascade / "serve-root-002.pb").write_bytes(
+            _make_trajectory_pb("serve-root-002", prompt="second", title="Second Conversation")
+        )
+
+        # Second GET /: sync picks up the new .pb file → it's visible.
+        body2 = ctx.get("/").read().decode("utf-8")
+        assert "serve-root-002" in body2
+
+
+def test_serve_unknown_path_returns_404(serve_db: Path):
+    """GET /unknown returns 404."""
+    with _start_server(serve_db) as ctx:
+        with pytest.raises(urllib.error.HTTPError) as exc_info:
+            ctx.get("/unknown")
+        assert exc_info.value.code == 404
+
+
+# --- /api/conversations ---
+
+
+def test_serve_api_conversations_returns_json(serve_db: Path, monkeypatch):
+    """GET /api/conversations returns valid JSON with conversations list."""
+    monkeypatch.setattr("dcr.devin_local.DEFAULT_DEVIN_LOCAL_DB", "/nonexistent/dl.db")
+    with _start_server(serve_db) as ctx:
+        resp = ctx.get("/api/conversations")
+        assert resp.status == 200
+        assert "application/json" in resp.headers.get("Content-Type", "")
+        data = json.loads(resp.read().decode("utf-8"))
+        assert "conversations" in data
+        assert "sync_info" in data
+        assert "generated_at" in data
+        convs = data["conversations"]
+        assert isinstance(convs, list)
+        assert len(convs) >= 1
+        c = convs[0]
+        # Same columns as list_conversations
+        for key in ("id", "cascade_id", "title", "project_path", "step_count"):
+            assert key in c
+        assert c["cascade_id"] == "cascade-serve-001"
+        assert c["project_path"] == "/home/user/projects/serveapp"
+
+
+def test_serve_api_conversations_sync_info_counts(serve_db: Path, monkeypatch):
+    """sync_info contains the aggregate counts (new/updated/...) as ints."""
+    monkeypatch.setattr("dcr.devin_local.DEFAULT_DEVIN_LOCAL_DB", "/nonexistent/dl.db")
+    with _start_server(serve_db) as ctx:
+        data = json.loads(ctx.get("/api/conversations").read().decode("utf-8"))
+        sync_info = data["sync_info"]
+        for key in ("new", "updated", "unchanged", "archived", "failed"):
+            assert key in sync_info
+            assert isinstance(sync_info[key], int)
+        # The conversation was indexed directly (no source file on disk), so
+        # sync has nothing to scan → all counts are 0. The conversation is
+        # still returned by list_conversations (it's already in the DB).
+        assert sync_info["new"] == 0
+        assert sync_info["failed"] == 0
+
+
+def test_serve_api_conversations_triggers_sync(tmp_path: Path, monkeypatch):
+    """A new .pb file added after startup is picked up by the next refresh.
+
+    Uses a fake Cascade dir (monkeypatched DEFAULT_CASCADE_DIR) with real
+    encrypted .pb files so sync() actually has something to scan — this
+    exercises the sync path end-to-end (not just list_conversations).
+    """
+    from tests.test_indexer import _make_trajectory_pb
+    import dcr.indexer as indexer_mod
+
+    fake_cascade = tmp_path / "fake-cascade"
+    fake_cascade.mkdir()
+    monkeypatch.setattr(indexer_mod, "DEFAULT_CASCADE_DIR", fake_cascade)
+    monkeypatch.setattr("dcr.devin_local.DEFAULT_DEVIN_LOCAL_DB", "/nonexistent/dl.db")
+
+    # One .pb file at startup.
+    (fake_cascade / "serve-001.pb").write_bytes(
+        _make_trajectory_pb("serve-001", prompt="first", title="First Conversation")
+    )
+    db = tmp_path / "sync.db"
+    # Pre-sync once so the server starts with 1 conversation already indexed.
+    idx = Indexer(db_path=db)
+    idx.init_schema()
+    idx.sync()
+    idx.close()
+
+    with _start_server(db) as ctx:
+        # First fetch: 1 conversation, sync reports it as unchanged.
+        data1 = json.loads(ctx.get("/api/conversations").read().decode("utf-8"))
+        assert len(data1["conversations"]) == 1
+        assert data1["sync_info"]["unchanged"] >= 1
+
+        # Add a second .pb file.
+        (fake_cascade / "serve-002.pb").write_bytes(
+            _make_trajectory_pb("serve-002", prompt="second", title="Second Conversation")
+        )
+
+        # Second fetch: sync picks up the new conversation.
+        data2 = json.loads(ctx.get("/api/conversations").read().decode("utf-8"))
+        ids = {c["cascade_id"] for c in data2["conversations"]}
+        assert "serve-002" in ids
+        assert data2["sync_info"]["new"] >= 1
+
+
+def test_serve_api_conversations_handles_error(serve_db: Path, monkeypatch):
+    """If sync/list raises, /api/conversations returns 500 + JSON error."""
+    monkeypatch.setattr("dcr.devin_local.DEFAULT_DEVIN_LOCAL_DB", "/nonexistent/dl.db")
+    # Force _sync_and_list to raise by patching Indexer.sync.
+    import dcr.serve as serve_mod
+
+    class _BoomIndexer(Indexer):
+        def sync(self, *a, **kw):  # noqa: D401
+            raise RuntimeError("boom-sync")
+
+    monkeypatch.setattr(serve_mod, "Indexer", _BoomIndexer)
+    with _start_server(serve_db) as ctx:
+        with pytest.raises(urllib.error.HTTPError) as exc_info:
+            ctx.get("/api/conversations")
+        assert exc_info.value.code == 500
+        body = exc_info.value.read().decode("utf-8")
+        data = json.loads(body)
+        assert "error" in data
+        assert "boom-sync" in data["error"]
+
+
+# --- Host validation ---
+
+
+def test_validate_host_refuses_non_loopback_without_flag(capsys: pytest.CaptureFixture[str]):
+    """validate_host refuses 0.0.0.0 without --allow-network."""
+    with pytest.raises(SystemExit) as exc_info:
+        validate_host("0.0.0.0", allow_network=False)
+    assert exc_info.value.code == 2
+    out = capsys.readouterr().out
+    assert "Refusing" in out
+    assert "0.0.0.0" in out
+
+
+def test_validate_host_allows_loopback_without_flag(capsys: pytest.CaptureFixture[str]):
+    """validate_host accepts 127.0.0.1 without --allow-network (no output)."""
+    validate_host("127.0.0.1", allow_network=False)
+    assert capsys.readouterr().out == ""
+
+
+def test_validate_host_allows_loopback_ipv6():
+    """validate_host accepts ::1 as loopback."""
+    validate_host("::1", allow_network=False)  # should not raise
+
+
+def test_validate_host_warns_with_allow_network(capsys: pytest.CaptureFixture[str]):
+    """validate_host allows non-loopback with --allow-network + warning."""
+    validate_host("0.0.0.0", allow_network=True)  # should not raise
+    out = capsys.readouterr().out
+    assert "WARNING" in out
+
+
+# --- make_handler ---
+
+
+def test_make_handler_returns_handler_class(serve_db: Path):
+    """make_handler returns a BaseHTTPRequestHandler subclass."""
+    from http.server import BaseHTTPRequestHandler
+
+    handler = make_handler(db_path=serve_db)
+    assert issubclass(handler, BaseHTTPRequestHandler)
+
+
+# --- Smoke test (cmd_serve path via create_server) ---
+
+
+def test_serve_smoke_cmd_serve(serve_db: Path, monkeypatch):
+    """Smoke: a server built like cmd_serve does serves / and /api/conversations.
+
+    Exercises the real ``build_initial_page`` + ``create_server`` path used by
+    ``cmd_serve`` (without the blocking ``serve_forever`` in the main thread).
+    The effective port is read from ``server.server_address[1]`` rather than
+    parsed from stdout (more reliable from a background thread).
+    """
+    monkeypatch.setattr("dcr.devin_local.DEFAULT_DEVIN_LOCAL_DB", "/nonexistent/dl.db")
+    from dcr.serve import build_initial_page
+
+    # build_initial_page still does the startup sync + count (used by cmd_serve
+    # for the startup message). The page it returns is NOT served by the
+    # server anymore — GET / re-renders from the DB on every request.
+    _, convs = build_initial_page(serve_db, skip_sync=True)
+    assert len(convs) == 1
+
+    server = create_server(host="127.0.0.1", port=0, db_path=serve_db)
+    with _ServerCtx(server) as ctx:
+        # GET / re-renders the page from the DB.
+        root_resp = ctx.get("/")
+        assert root_resp.status == 200
+        root_body = root_resp.read().decode("utf-8")
+        assert "Refresh" in root_body  # refresh button present (serve mode)
+        assert "cascade-serve-001" in root_body  # conversation from the DB
+
+        # GET /api/conversations returns 200 + valid JSON.
+        api_resp = ctx.get("/api/conversations")
+        assert api_resp.status == 200
+        data = json.loads(api_resp.read().decode("utf-8"))
+        assert len(data["conversations"]) == 1
+        assert data["conversations"][0]["cascade_id"] == "cascade-serve-001"
