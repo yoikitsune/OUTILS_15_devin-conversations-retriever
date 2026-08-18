@@ -596,11 +596,29 @@ def cmd_export(args: argparse.Namespace) -> int:
     _add("---")
     _add()
 
-    # Build step lookup — filter lateral branches unless --full-tree
+    # Build step lookup — filter lateral branches unless --full-tree.
+    # Exception (mirrors cmd_show): steps holding a pending ask_user_question
+    # (no result yet) are always included even on a lateral branch, because
+    # that is the exact moment the agent is waiting for the user. Without this,
+    # `dcr export` silently drops the question — see conversation 393/394
+    # where the agent could not find a pending question via export while
+    # `dcr show` displayed it correctly.
     full_tree = getattr(args, "full_tree", False)
     all_steps = conv.get("steps", [])
+    all_tool_calls = conv.get("tool_calls") or []
+    pending_step_ids = {
+        s.get("id")
+        for s in all_steps
+        if _extract_ask_user_questions(s.get("tool_calls_json"))
+        and not _step_has_answered_question(s, all_tool_calls)
+    }
     if not full_tree:
-        exported_steps = [s for s in all_steps if s.get("on_main_chain") is None or s.get("on_main_chain") == 1]
+        exported_steps = [
+            s for s in all_steps
+            if s.get("on_main_chain") is None
+            or s.get("on_main_chain") == 1
+            or s.get("id") in pending_step_ids
+        ]
     else:
         exported_steps = list(all_steps)
     steps_by_index = {s["step_index"]: s for s in exported_steps}
@@ -609,6 +627,33 @@ def cmd_export(args: argparse.Namespace) -> int:
         _export_dialogue(conv, exported_steps, steps_by_index, _add)
     else:
         _export_full(conv, exported_steps, steps_by_index, _add)
+
+    # Pending questions section (mirrors cmd_show). ask_user_question calls
+    # without a result are easy to miss in the main flow because Devin Local
+    # stores them on a lateral branch — surface them explicitly at the end.
+    pending = _extract_pending_questions(conv)
+    if pending:
+        _add("---")
+        _add()
+        _add(f"## Pending questions ({len(pending)})")
+        _add()
+        for p in pending:
+            si = p["step_index"]
+            on_main = p["on_main_chain"]
+            branch = "" if on_main is None else ("" if on_main else " ~")
+            for q in p["questions"]:
+                header = q["header"] or "?"
+                qtext = q["question"]
+                nopts = len(q["options"])
+                opt_labels = ", ".join(q["options"][:3])
+                if len(q["options"]) > 3:
+                    opt_labels += ", ..."
+                _add(f"### step {si}{branch} — [{header}]")
+                _add()
+                _add(qtext)
+                _add()
+                _add(f"**Options ({nopts}):** {opt_labels}")
+                _add()
 
     output = "\n".join(lines)
 

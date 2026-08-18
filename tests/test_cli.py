@@ -907,3 +907,53 @@ def test_cli_show_answered_lateral_step_hidden(answered_question_db: Path, capsy
     lines = out.split("\n")
     step1_lines = [l for l in lines if "#   1" in l or "#  1" in l]
     assert len(step1_lines) == 0, f"Step 1 (lateral twin) should be hidden, found: {step1_lines}"
+
+
+def test_cli_export_pending_question_section(pending_question_db: Path, capsys: pytest.CaptureFixture[str]):
+    """dcr export displays a 'Pending questions' section for unanswered questions.
+
+    Regression test for the bug where ``dcr export`` silently dropped
+    ask_user_question calls stored on a lateral branch (on_main_chain=0)
+    while ``dcr show`` displayed them. See conversation 393/394.
+    """
+    idx = Indexer(db_path=pending_question_db)
+    convs = idx.list_conversations()
+    idx.close()
+    db_id = convs[0]["id"]
+    ret = main(["--db", str(pending_question_db), "export", str(db_id), "--no-sync"])
+    assert ret == 0
+    out = capsys.readouterr().out
+    assert "## Pending questions (1)" in out
+    assert "[Choix]" in out
+    assert "Quelle option" in out
+    assert "Option A" in out
+
+
+def test_cli_export_pending_question_step_included(pending_question_db: Path, capsys: pytest.CaptureFixture[str]):
+    """dcr export includes the lateral-branch step holding the pending question.
+
+    Without the pending_step_ids exception in cmd_export, step 1
+    (on_main_chain=0) would be filtered out and the agent's reasoning
+    leading to the question would be lost.
+    """
+    idx = Indexer(db_path=pending_question_db)
+    convs = idx.list_conversations()
+    idx.close()
+    db_id = convs[0]["id"]
+    ret = main(["--db", str(pending_question_db), "export", str(db_id), "--no-sync"])
+    assert ret == 0
+    out = capsys.readouterr().out
+    # Step 1 (lateral) must appear in the exported steps
+    assert "step 1" in out
+
+
+def test_cli_export_no_pending_section_when_answered(answered_question_db: Path, capsys: pytest.CaptureFixture[str]):
+    """dcr export does NOT show 'Pending questions' when the question is answered."""
+    idx = Indexer(db_path=answered_question_db)
+    convs = idx.list_conversations()
+    idx.close()
+    db_id = convs[0]["id"]
+    ret = main(["--db", str(answered_question_db), "export", str(db_id), "--no-sync"])
+    assert ret == 0
+    out = capsys.readouterr().out
+    assert "Pending questions" not in out

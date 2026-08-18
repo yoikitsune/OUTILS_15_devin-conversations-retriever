@@ -1,6 +1,6 @@
 # docs/index.md — Source-of-Truth Router
 
-> Last updated: 2026-08-09 (ADR-0009 — export modes based on usage audit)
+> Last updated: 2026-08-18 (B6 — pending questions invisibles dans `dcr export`)
 
 ## Project
 

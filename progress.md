@@ -1,6 +1,6 @@
 # progress.md — Living Status Board
 
-> Last updated: 2026-08-09 (ADR-0009 — export modes based on usage audit)
+> Last updated: 2026-08-18 (B6 — pending questions invisibles dans `dcr export`)
 
 ## Current Phase: Post-M8 — Export Modes (ADR-0009)
 
@@ -98,7 +98,7 @@ M2–M6 complete. M7 (MCP server) rejected (ADR-0004). M8 complete (all phases).
 
 ## What's In Progress
 
-Bug B5 fixed (2026-08-09): pending `ask_user_question` calls were invisible in `dcr show` default view because Devin Local stores them on lateral branches. Fixed with a dedicated "Pending questions" section + inline step surfacing. 46 CLI tests passing (10 new). 237 total tests.
+Bug B6 fixed (2026-08-18): pending `ask_user_question` calls were invisible in `dcr export` (both `dialogue` and `full` modes) — same root cause as B5 but in `cmd_export` instead of `cmd_show`. The `pending_step_ids` exception and the "Pending questions" section existed only in `cmd_show`. Caught by conversation 393 where the agent repeatedly ran `dcr export 394` and could not find the question that `dcr show 394` displayed correctly. Fix: ported the exception + added a "Pending questions" section at the end of `cmd_export`. 55 CLI tests passing (3 new). 240 total tests.
 
 ## What's Blocked
 
@@ -185,7 +185,7 @@ If you're picking up this project in a new session:
 13. DB location: `~/.local/share/dcr/dcr.db` — 216 conversations (112 cascade + 104 devin_local), 25917 steps, 1141 rounds, 3075 checkpoints
 14. HTML overview: `~/.local/share/dcr/conversations.html`
 15. **M8 Phase 1A completed** — `devin_local.py` reader (full-tree, `on_main_chain`, compaction checkpoints), unified schema (`source_type` + tree columns), `sync()` auto-dispatch, CLI per-source display. See M8 section above and `docs/decisions/0005-unified-schema-devin-local.md`.
-16. Total tests: 237 (10 decrypt + 23 parser + 38 indexer + 26 search + 46 CLI + 32 devin_local + 27 indexer_devin_local + 17 schema_compat + 12 skill_conversation), all passing
+16. Total tests: 240 (10 decrypt + 23 parser + 38 indexer + 26 search + 55 CLI + 32 devin_local + 27 indexer_devin_local + 17 schema_compat + 12 skill_conversation), all passing
 17. CLI usage: `dcr sync`, `dcr search <query>`, `dcr list [-p <project>]`, `dcr show <id_or_uuid>`, `dcr export <id_or_uuid> [-o file]`, `dcr status`, `dcr html`
 18. **Devin Local source**: `~/.local/share/devin/cli/sessions.db` — SQLite plaintext, 104 sessions, 6575 message_nodes, schema version 16 (refinery migrations). No encryption. Opened in `mode=ro`. Full-tree indexing (all nodes incl. lateral branches), `on_main_chain` via tip→root walk, `thinking`/`tool_calls` captured from `chat_message` JSON.
 19. **Cascade source**: `~/.codeium/windsurf/cascade/*.pb` — encrypted protobuf, last file 2026-07-29. Parser currently discards thinking (field 3) and tool_calls (field 7) — **enrichissement annulé (Phase 1B)**, Cascade va être abandonné. Le code reste pour l'archive.
@@ -200,3 +200,4 @@ If you're picking up this project in a new session:
 | B3 | 2026-07-26 | **Migration cassée** : `CREATE INDEX idx_conversations_archived ON conversations(archived)` dans `SCHEMA_SQL` s'exécutait avant les `ALTER TABLE` de `MIGRATION_SQL`, échouant sur les DB existantes sans la colonne `archived`. | Déplacé la création de l'index `idx_conversations_archived` de `SCHEMA_SQL` vers `MIGRATION_SQL` (après les `ALTER TABLE`). | `src/dcr/indexer.py` |
 | B4 | 2026-07-26 | **IDs numériques non stables** : `index_trajectory` utilisait `DELETE` + `INSERT` pour l'upsert, ce qui changeait l'ID autoincrement à chaque re-index. Conséquence : `dcr show 145` échouait après un sync car l'ID devenait 147. Cascade tentait alors `trajectory_search` avec l'ID numérique (qui attend un UUID) → échec. | Remplacé `DELETE` + `INSERT` par `SELECT` + `UPDATE` (préserve l'ID) ou `INSERT` (si nouveau). Les lignes enfants (rounds, steps, checkpoints) sont supprimées et ré-insérées manuellement. Test de régression `test_index_trajectory_id_stable_across_reindex` ajouté. | `src/dcr/indexer.py` |
 | B5 | 2026-08-09 | **Pending questions invisibles** : `ask_user_question` en cours (pas encore répondue) n'apparaissait pas dans `dcr show` par défaut. Cause : Devin Local crée deux nodes jumeaux — le node sans résultat va sur branche latérale (`on_main_chain=0`), le node avec résultat va sur main chain. Le filtre main-chain du `show` masque donc les questions en cours, qui sont précisément les plus importantes à voir (l'agent attend l'utilisateur). 4 conversations affectées dans l'archive. | Deux fixes dans `cli.py` : (1) section dédiée "Pending questions" dans `dcr show` qui scanne **tous** les steps (main + branches) via `tool_calls` pour les `ask_user_question` sans `result_text` ; (2) quick fix inline — les steps latéraux avec question pending sont inclus dans la liste des steps même sans `--full-tree`. 10 tests ajoutés (unitaires + intégration). | `src/dcr/cli.py` |
+| B6 | 2026-08-18 | **Pending questions invisibles dans `dcr export`** : même root cause que B5, mais dans `cmd_export`. Le filtre `exported_steps` (lignes 602-603) exclait toutes les branches latérales sans exception pour les questions pending, contrairement à `cmd_show` qui avait l'exception `pending_step_ids`. Conséquence : `dcr export <ID>` (modes `dialogue` et `full`) ne montrait jamais les `ask_user_question` en cours, tandis que `dcr show <ID>` les affichait correctement. Détecté par la conversation 393 où l'agent a fait 4 `dcr export 394` successifs sans trouver la question que `show` affichait. | Porté l'exception `pending_step_ids` de `cmd_show` vers `cmd_export` (filtre `exported_steps`), et ajouté une section "Pending questions" à la fin de l'export (après `_export_dialogue`/`_export_full`). 3 tests ajoutés (`test_cli_export_pending_question_section`, `test_cli_export_pending_question_step_included`, `test_cli_export_no_pending_section_when_answered`). | `src/dcr/cli.py` |
