@@ -1,0 +1,421 @@
+"""Shared HTML rendering for the conversations overview.
+
+Used by both:
+- ``dcr html`` (static generation, ``cmd_html`` in ``cli.py``)
+- ``dcr serve`` (interactive HTTP server, ``serve.py``)
+
+The public entry points are :func:`render_overview_html` (fragment: stats +
+table + sort script, optional refresh button + fetch JS) and
+:func:`render_overview_page` (full HTML document wrapping the fragment).
+
+Factorisation rationale (ADR-0010): the static and interactive views share
+the same table structure and column layout. Centralising the render here
+avoids drift between the two consumers and prevents the circular import
+``cli.py`` ↔ ``serve.py`` (``serve.py`` imports this module directly, never
+``cli.py``).
+"""
+
+from __future__ import annotations
+
+import datetime
+import html as html_mod
+from typing import Any, Sequence
+
+# Home prefix shortened for display (matches ``cmd_html`` historical behaviour).
+_HOME_PREFIX = "/home/julien/Sources/"
+_HOME_REPLACEMENT = "~/Sources/"
+
+_PAGE_STYLE = """
+  body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; margin: 2rem; background: #f8f9fa; color: #222; }
+  h1 { font-size: 1.5rem; margin-bottom: 0.5rem; }
+  .meta { color: #666; font-size: 0.85rem; margin-bottom: 1.5rem; }
+  table { border-collapse: collapse; width: 100%; background: white; box-shadow: 0 1px 3px rgba(0,0,0,0.1); }
+  th, td { padding: 0.5rem 0.75rem; text-align: left; border-bottom: 1px solid #eee; font-size: 0.85rem; }
+  th { background: #f1f3f5; font-weight: 600; position: sticky; top: 0; cursor: pointer; }
+  th:hover { background: #e9ecef; }
+  tr:hover { background: #f8f9fa; }
+  td.title { font-weight: 500; max-width: 300px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  td.num { text-align: right; font-variant-numeric: tabular-nums; color: #666; }
+  code { font-size: 0.8rem; color: #888; }
+  .summary { display: flex; gap: 2rem; margin-bottom: 1.5rem; }
+  .stat { background: white; padding: 0.75rem 1.25rem; border-radius: 8px; box-shadow: 0 1px 3px rgba(0,0,0,0.1); }
+  .stat .val { font-size: 1.5rem; font-weight: 700; }
+  .stat .label { font-size: 0.75rem; color: #666; text-transform: uppercase; }
+  .toolbar { display: flex; align-items: center; gap: 1rem; margin-bottom: 1rem; }
+  #refresh-btn { padding: 0.4rem 1rem; font-size: 0.85rem; border: 1px solid #ccc; border-radius: 6px; background: white; cursor: pointer; }
+  #refresh-btn:hover:not(:disabled) { background: #f1f3f5; }
+  #refresh-btn:disabled { opacity: 0.6; cursor: wait; }
+  #refresh-status { font-size: 0.85rem; color: #666; }
+  #error-banner { background: #fff3f3; border: 1px solid #f5c2c2; color: #a33; padding: 0.5rem 0.75rem; border-radius: 6px; margin-bottom: 1rem; display: none; font-size: 0.85rem; }
+  tr[data-id] { cursor: pointer; }
+  #drawer-overlay { position: fixed; inset: 0; background: rgba(0,0,0,0.3); display: none; z-index: 40; }
+  #drawer-overlay.open { display: block; }
+  #drawer { position: fixed; top: 0; right: 0; height: 100vh; width: 480px; max-width: 90vw; background: white; box-shadow: -2px 0 8px rgba(0,0,0,0.15); transform: translateX(100%); transition: transform 0.2s ease; z-index: 50; overflow-y: auto; padding: 1.25rem 1.5rem; box-sizing: border-box; }
+  #drawer.open { transform: translateX(0); }
+  #drawer-close { position: absolute; top: 0.75rem; right: 1rem; font-size: 1.5rem; line-height: 1; background: none; border: none; cursor: pointer; color: #666; }
+  #drawer-close:hover { color: #222; }
+  #drawer h2 { font-size: 1.15rem; margin: 0 0 0.5rem; padding-right: 1.5rem; }
+  #drawer .drawer-meta { color: #666; font-size: 0.8rem; margin-bottom: 1rem; }
+  #drawer .drawer-section { margin-bottom: 1.25rem; }
+  #drawer .drawer-section h3 { font-size: 0.8rem; text-transform: uppercase; color: #666; margin: 0 0 0.4rem; letter-spacing: 0.03em; }
+  #drawer .drawer-section p, #drawer .drawer-section li { font-size: 0.85rem; line-height: 1.5; margin: 0; word-break: break-word; white-space: pre-wrap; }
+  #drawer .drawer-section ul { margin: 0; padding-left: 1.2rem; }
+  #drawer .drawer-empty { color: #999; font-style: italic; font-size: 0.85rem; }
+  #drawer .drawer-loading { color: #666; font-size: 0.85rem; }
+  #drawer .drawer-error { color: #a33; font-size: 0.85rem; }
+  #drawer .kv { display: grid; grid-template-columns: 7rem 1fr; gap: 0.25rem 0.5rem; font-size: 0.85rem; }
+  #drawer .kv dt { color: #666; }
+  #drawer .kv dd { margin: 0; word-break: break-word; }
+"""
+
+# Sort script shared by both modes (clickable column headers).
+_SORT_SCRIPT = """
+  document.querySelectorAll('th').forEach((th, i) => {
+    th.onclick = () => {
+      const table = th.closest('table');
+      const tbody = table.querySelector('tbody');
+      const rows = Array.from(tbody.querySelectorAll('tr'));
+      const dir = th.dataset.dir === 'asc' ? -1 : 1;
+      th.dataset.dir = dir === 1 ? 'asc' : 'desc';
+      rows.sort((a, b) => {
+        const ca = a.children[i].getAttribute('data-sort');
+        const cb = b.children[i].getAttribute('data-sort');
+        if (ca !== null && cb !== null) {
+          return (parseFloat(ca) - parseFloat(cb)) * dir;
+        }
+        const va = a.children[i].textContent.trim();
+        const vb = b.children[i].textContent.trim();
+        const na = parseFloat(va), nb = parseFloat(vb);
+        if (!isNaN(na) && !isNaN(nb)) return (na - nb) * dir;
+        return va.localeCompare(vb) * dir;
+      });
+      rows.forEach(r => tbody.appendChild(r));
+    };
+  });
+"""
+
+# Refresh + fetch script, only embedded when ``with_refresh_button=True``.
+# Rebuilds <tbody> from /api/conversations JSON. Tri is reset to the server
+# default order (created_at DESC) on each refresh (clarify Q1).
+_REFRESH_SCRIPT = """
+  function _fmtTs(ts) {
+    if (!ts) return '—';
+    const d = new Date(ts * 1000);
+    const pad = n => String(n).padStart(2, '0');
+    return d.getFullYear() + '-' + pad(d.getMonth()+1) + '-' + pad(d.getDate())
+         + ' ' + pad(d.getHours()) + ':' + pad(d.getMinutes());
+  }
+  function _esc(s) {
+    if (s === null || s === undefined) return '';
+    return String(s).replace(/[&<>"']/g, c => ({
+      '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'
+    })[c]);
+  }
+  function _shortenHome(p) {
+    if (!p) return '—';
+    return p.startsWith('/home/julien/Sources/') ? '~/' + p.slice('/home/julien/Sources/'.length) : p;
+  }
+  function _buildRow(c) {
+    const createdTs = c.created_at || 0;
+    const updatedTs = c.updated_at || 0;
+    return '<tr data-id="' + c.id + '">'
+      + '<td>' + c.id + '</td>'
+      + '<td class="title">' + _esc(c.title || '—') + '</td>'
+      + '<td>' + _esc(_shortenHome(c.project_path)) + '</td>'
+      + '<td>' + _esc(c.git_branch || '—') + '</td>'
+      + '<td>' + _esc(c.model || '—') + '</td>'
+      + '<td data-sort="' + createdTs + '">' + _fmtTs(c.created_at) + '</td>'
+      + '<td data-sort="' + updatedTs + '">' + _fmtTs(c.updated_at) + '</td>'
+      + '<td class="num">' + c.step_count + '</td>'
+      + '<td class="num">' + c.round_count + '</td>'
+      + '<td class="num">' + c.checkpoint_count + '</td>'
+      + '<td><code>' + _esc(c.cascade_id) + '</code></td>'
+      + '</tr>';
+  }
+  function _resetSortState() {
+    document.querySelectorAll('th').forEach(th => { delete th.dataset.dir; });
+  }
+  const btn = document.getElementById('refresh-btn');
+  const status = document.getElementById('refresh-status');
+  const banner = document.getElementById('error-banner');
+  btn.addEventListener('click', async () => {
+    btn.disabled = true;
+    status.textContent = 'Syncing...';
+    banner.style.display = 'none';
+    try {
+      const resp = await fetch('/api/conversations', { headers: { 'Accept': 'application/json' } });
+      if (!resp.ok) {
+        throw new Error('HTTP ' + resp.status);
+      }
+      const data = await resp.json();
+      const convs = data.conversations || [];
+      const tbody = document.querySelector('table tbody');
+      tbody.innerHTML = convs.map(_buildRow).join('');
+      _resetSortState();
+      const meta = document.querySelector('.meta');
+      if (meta) {
+        meta.textContent = 'Generated ' + (data.generated_at || '') + ' — ' + convs.length + ' conversations';
+      }
+      status.textContent = 'Refreshed (' + convs.length + ' conversations)';
+    } catch (err) {
+      banner.textContent = 'Refresh failed: ' + (err.message || err);
+      banner.style.display = 'block';
+      status.textContent = 'Refresh failed';
+    } finally {
+      btn.disabled = false;
+    }
+  });
+"""
+
+# Side drawer script (phase 2). Bound to ``<tr data-id="...">`` clicks.
+# Fetches ``/api/conversation/<id>/summary`` and renders the summary in a
+# right-side drawer. Échap or overlay click closes the drawer. Clicking
+# another row replaces the content (no close/reopen — clarify Q3).
+_DRAWER_SCRIPT = """
+  (function () {
+    const overlay = document.getElementById('drawer-overlay');
+    const drawer = document.getElementById('drawer');
+    const closeBtn = document.getElementById('drawer-close');
+    const content = document.getElementById('drawer-content');
+
+    function openDrawer() {
+      overlay.classList.add('open');
+      drawer.classList.add('open');
+    }
+    function closeDrawer() {
+      overlay.classList.remove('open');
+      drawer.classList.remove('open');
+    }
+    function setLoading(msg) {
+      content.innerHTML = '<p class="drawer-loading">' + _esc(msg) + '</p>';
+    }
+    function setError(msg) {
+      content.innerHTML = '<p class="drawer-error">' + _esc(msg) + '</p>';
+    }
+    function fmtTs(ts) {
+      if (!ts) return '—';
+      const d = new Date(ts * 1000);
+      const pad = n => String(n).padStart(2, '0');
+      return d.getFullYear() + '-' + pad(d.getMonth()+1) + '-' + pad(d.getDate())
+           + ' ' + pad(d.getHours()) + ':' + pad(d.getMinutes());
+    }
+    function shortenHome(p) {
+      if (!p) return '—';
+      return p.startsWith('/home/julien/Sources/') ? '~/' + p.slice('/home/julien/Sources/'.length) : p;
+    }
+    function renderSummary(data) {
+      const c = data.conversation || {};
+      const cp = data.last_checkpoint;
+      const parts = [];
+      parts.push('<h2>' + _esc(c.title || '—') + '</h2>');
+      parts.push('<div class="drawer-meta">Conversation #' + (c.id != null ? c.id : '—') + '</div>');
+      parts.push('<div class="drawer-section"><dl class="kv">'
+        + '<dt>Project</dt><dd>' + _esc(shortenHome(c.project_path)) + '</dd>'
+        + '<dt>Branch</dt><dd>' + _esc(c.git_branch || '—') + '</dd>'
+        + '<dt>Model</dt><dd>' + _esc(c.model || '—') + '</dd>'
+        + '<dt>Source</dt><dd>' + _esc(c.source_type || '—') + '</dd>'
+        + '<dt>Created</dt><dd>' + fmtTs(c.created_at) + '</dd>'
+        + '<dt>Updated</dt><dd>' + fmtTs(c.updated_at) + '</dd>'
+        + '<dt>Steps</dt><dd>' + (c.step_count != null ? c.step_count : '—') + '</dd>'
+        + '<dt>Rounds</dt><dd>' + (c.round_count != null ? c.round_count : '—') + '</dd>'
+        + '<dt>Checkpoints</dt><dd>' + (c.checkpoint_count != null ? c.checkpoint_count : '—') + '</dd>'
+        + '<dt>Cascade</dt><dd><code>' + _esc(c.cascade_id || '—') + '</code></dd>'
+        + '</dl></div>');
+      if (cp) {
+        parts.push('<div class="drawer-section"><h3>Dernier checkpoint</h3>');
+        if (cp.user_intent) parts.push('<p><strong>User intent</strong></p><p>' + _esc(cp.user_intent) + '</p>');
+        if (cp.session_summary) parts.push('<p><strong>Session summary</strong></p><p>' + _esc(cp.session_summary) + '</p>');
+        if (cp.code_change_summary) parts.push('<p><strong>Code changes</strong></p><p>' + _esc(cp.code_change_summary) + '</p>');
+        if (cp.memory_summary) parts.push('<p><strong>Memory</strong></p><p>' + _esc(cp.memory_summary) + '</p>');
+        const files = Array.isArray(cp.edited_files) ? cp.edited_files : [];
+        if (files.length) {
+          parts.push('<p><strong>Edited files</strong></p><ul>'
+            + files.map(f => '<li><code>' + _esc(f) + '</code></li>').join('')
+            + '</ul>');
+        }
+        parts.push('</div>');
+      } else {
+        parts.push('<div class="drawer-section"><h3>Dernier checkpoint</h3>'
+          + '<p class="drawer-empty">Aucun checkpoint enregistré</p></div>');
+      }
+      content.innerHTML = parts.join('');
+    }
+
+    async function loadSummary(id) {
+      openDrawer();
+      setLoading('Chargement du résumé…');
+      try {
+        const resp = await fetch('/api/conversation/' + id + '/summary', { headers: { 'Accept': 'application/json' } });
+        if (resp.status === 404) {
+          setError('Conversation ' + id + ' introuvable.');
+          return;
+        }
+        if (!resp.ok) {
+          setError('Erreur HTTP ' + resp.status);
+          return;
+        }
+        const data = await resp.json();
+        renderSummary(data);
+      } catch (err) {
+        setError('Échec du chargement : ' + (err.message || err));
+      }
+    }
+
+    // Click on a row → load its summary. Rebind after each refresh by
+    // using event delegation on <tbody> (rows are rebuilt by the refresh
+    // script, so per-row listeners would leak).
+    document.querySelector('table tbody').addEventListener('click', (ev) => {
+      const tr = ev.target.closest('tr[data-id]');
+      if (!tr) return;
+      loadSummary(tr.getAttribute('data-id'));
+    });
+
+    closeBtn.addEventListener('click', closeDrawer);
+    overlay.addEventListener('click', closeDrawer);
+    document.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Escape') closeDrawer();
+    });
+  })();
+"""
+
+
+def _fmt_ts(ts: float | None) -> str:
+    """Format a Unix timestamp as YYYY-MM-DD HH:MM."""
+    if ts is None:
+        return "—"
+    return datetime.datetime.fromtimestamp(ts).strftime("%Y-%m-%d %H:%M")
+
+
+def _row_html(c: dict[str, Any]) -> str:
+    """Render a single conversation row as an HTML ``<tr>`` string."""
+    created = _fmt_ts(c.get("created_at"))
+    updated = _fmt_ts(c.get("updated_at"))
+    project_raw = c.get("project_path")
+    project = html_mod.escape(
+        project_raw.replace(_HOME_PREFIX, _HOME_REPLACEMENT) if project_raw else "—"
+    )
+    branch = html_mod.escape(c.get("git_branch") or "—")
+    model = html_mod.escape(c.get("model") or "—")
+    title = html_mod.escape(c.get("title") or "—")
+    created_ts = c.get("created_at") or 0
+    updated_ts = c.get("updated_at") or 0
+    return (
+        f"<tr data-id=\"{c['id']}\">\n"
+        f"      <td>{c['id']}</td>\n"
+        f"      <td class=\"title\">{title}</td>\n"
+        f"      <td>{project}</td>\n"
+        f"      <td>{branch}</td>\n"
+        f"      <td>{model}</td>\n"
+        f"      <td data-sort=\"{created_ts}\">{created}</td>\n"
+        f"      <td data-sort=\"{updated_ts}\">{updated}</td>\n"
+        f"      <td class=\"num\">{c.get('step_count', 0)}</td>\n"
+        f"      <td class=\"num\">{c.get('round_count', 0)}</td>\n"
+        f"      <td class=\"num\">{c.get('checkpoint_count', 0)}</td>\n"
+        f"      <td><code>{html_mod.escape(c.get('cascade_id') or '')}</code></td>\n"
+        f"    </tr>"
+    )
+
+
+def render_overview_html(
+    convs: Sequence[dict[str, Any]],
+    *,
+    with_refresh_button: bool = False,
+) -> str:
+    """Render the overview fragment (stats + table + scripts).
+
+    Args:
+        convs: List of conversation dicts (as returned by
+            :meth:`dcr.indexer.Indexer.list_conversations`).
+        with_refresh_button: If True, include a Refresh button bar and the
+            JS fetch logic that rebuilds the table from ``/api/conversations``.
+            Used by ``dcr serve``. If False (``dcr html``), only the sort
+            script is embedded.
+
+    Returns:
+        An HTML fragment (no ``<!DOCTYPE>``/``<html>`` wrapper) containing
+        the stats summary, the conversations table, and the relevant scripts.
+    """
+    n_convs = len(convs)
+    n_steps = sum(c.get("step_count", 0) or 0 for c in convs)
+    n_rounds = sum(c.get("round_count", 0) or 0 for c in convs)
+    n_projects = len({c.get("project_path") for c in convs if c.get("project_path")})
+    generated_at = datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
+    rows_html = "\n".join(_row_html(c) for c in convs)
+
+    toolbar = ""
+    if with_refresh_button:
+        toolbar = (
+            '<div class="toolbar">\n'
+            '    <button id="refresh-btn">Refresh</button>\n'
+            '    <span id="refresh-status"></span>\n'
+            '  </div>\n'
+            '  <div id="error-banner"></div>\n'
+        )
+
+    # Side drawer (phase 2) — only in serve mode. The drawer markup is
+    # static; its content is populated by the drawer script on row click.
+    drawer = ""
+    if with_refresh_button:
+        drawer = (
+            '<div id="drawer-overlay"></div>\n'
+            '<aside id="drawer" aria-hidden="true">\n'
+            '  <button id="drawer-close" aria-label="Fermer">×</button>\n'
+            '  <div id="drawer-content"></div>\n'
+            '</aside>\n'
+        )
+
+    fragment = f"""<h1>Conversations Overview</h1>
+<div class="meta">Generated {generated_at} — {n_convs} conversations</div>
+{toolbar}<div class="summary">
+  <div class="stat"><div class="val">{n_convs}</div><div class="label">Conversations</div></div>
+  <div class="stat"><div class="val">{n_steps}</div><div class="label">Steps</div></div>
+  <div class="stat"><div class="val">{n_rounds}</div><div class="label">Rounds</div></div>
+  <div class="stat"><div class="val">{n_projects}</div><div class="label">Projects</div></div>
+</div>
+<table>
+<thead><tr>
+  <th>ID</th><th>Title</th><th>Project</th><th>Branch</th><th>Model</th>
+  <th>Created</th><th>Updated</th><th>Steps</th><th>Rounds</th><th>CPs</th><th>Cascade</th>
+</tr></thead>
+<tbody>
+{rows_html}
+</tbody>
+</table>
+{drawer}<script>
+{_SORT_SCRIPT}
+{_REFRESH_SCRIPT if with_refresh_button else ''}
+{_DRAWER_SCRIPT if with_refresh_button else ''}
+</script>"""
+    return fragment
+
+
+def render_overview_page(
+    convs: Sequence[dict[str, Any]],
+    *,
+    with_refresh_button: bool = False,
+    title: str = "DCR — Conversations Overview",
+) -> str:
+    """Render a full HTML document wrapping the overview fragment.
+
+    Args:
+        convs: List of conversation dicts.
+        with_refresh_button: If True, embed the Refresh button + fetch JS.
+        title: Page ``<title>``.
+
+    Returns:
+        A complete HTML document (``<!DOCTYPE html>`` ... ``</html>``).
+    """
+    fragment = render_overview_html(convs, with_refresh_button=with_refresh_button)
+    return f"""<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<title>{html_mod.escape(title)}</title>
+<style>
+{_PAGE_STYLE}
+</style>
+</head>
+<body>
+{fragment}
+</body>
+</html>"""
