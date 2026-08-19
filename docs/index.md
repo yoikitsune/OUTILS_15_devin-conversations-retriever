@@ -1,6 +1,6 @@
 # docs/index.md — Source-of-Truth Router
 
-> Last updated: 2026-08-18 (B6 — pending questions invisibles dans `dcr export`)
+> Last updated: 2026-08-19 (chantier `dcr-serve` — serveur HTTP local + panneau latéral, ADR-0010)
 
 ## Project
 
@@ -30,8 +30,9 @@ Windsurf/Devin Desktop stores conversation histories locally. Cascade uses encry
 | [`/src/dcr/devin_local.py`](../src/dcr/devin_local.py) | Devin Local SQLite reader (`sessions.db` → `TrajectoryInfo`, full-tree, `chat_message` JSON) | Completed (M8 Phase 1A) |
 | [`/src/dcr/indexer.py`](../src/dcr/indexer.py) | SQLite + FTS5 indexing with sync() (both sources, full-tree for Devin Local) | Completed (M4 + M8 Phase 1A) |
 | [`/src/dcr/search.py`](../src/dcr/search.py) | FTS5 search engine with filters and auto-sync | Completed (M5) |
-| [`/src/dcr/cli.py`](../src/dcr/cli.py) | CLI interface (`dcr`) with 7 subcommands | Completed (M6) |
-| [`/src/dcr/server.py`](../src/dcr/server.py) | MCP server (FastMCP) | Rejected (M7) — see [ADR-0004](decisions/0004-cli-over-mcp.md) |
+| [`/src/dcr/cli.py`](../src/dcr/cli.py) | CLI interface (`dcr`) with 8 subcommands (sync, search, list, show, export, status, html, serve) | Completed (M6 + chantier `dcr-serve`) |
+| [`/src/dcr/html_render.py`](../src/dcr/html_render.py) | Shared HTML rendering for `dcr html` (static) + `dcr serve` (interactive) — overview table, sort script, refresh JS, drawer JS | Completed (chantier `dcr-serve`, ADR-0010) |
+| [`/src/dcr/serve.py`](../src/dcr/serve.py) | Local HTTP server (stdlib `http.server`) for interactive overview — refresh + side drawer | Completed (chantier `dcr-serve`, ADR-0010) |
 | [`/.devin/skills/dcr-conversation/SKILL.md`](../.devin/skills/dcr-conversation/SKILL.md) | `@conversation` skill — retrieve & inject past conversation context | Completed (M8 Phase 4) — globally distributed via symlink (ADR-0007, path migrated to XDG by ADR-0008) |
 | [`/scripts/install-skills.sh`](../scripts/install-skills.sh) | Skill installation script (Linux/macOS, symlinks) | Completed (ADR-0007, amended by ADR-0008) |
 | [`/scripts/install-skills.ps1`](../scripts/install-skills.ps1) | Skill installation script (Windows, junctions) | Completed (ADR-0007, amended by ADR-0008) |
@@ -49,11 +50,12 @@ Windsurf/Devin Desktop stores conversation histories locally. Cascade uses encry
 | [ADR-0007](decisions/0007-skill-distribution-symlinks.md) | Skill distribution via symlinks (global rule removal) | Accepted (path amended by ADR-0008) |
 | [ADR-0008](decisions/0008-migrate-xdg-skill-paths.md) | Migration to XDG-convention skill paths | Accepted |
 | [ADR-0009](decisions/0009-export-modes.md) | Export modes based on usage audit | Accepted (implementation pending) |
+| [ADR-0010](decisions/0010-local-http-server.md) | Local HTTP server for interactive overview (`dcr serve`) | Accepted (implemented 2026-08-19) |
 
 ## Verification
 
 ```bash
-# Run all tests (220 tests)
+# Run all tests (267 tests)
 .venv/bin/pytest tests/ -v
 
 # Schema compatibility check
@@ -73,5 +75,8 @@ python scripts/check_devin_schema.py --json  # JSON for CI
 .venv/bin/dcr show 04a36d38 --full-tree  # Show all steps incl. lateral branches
 .venv/bin/dcr export 04a36d38     # Export conversation as markdown (thinking in <details>)
 .venv/bin/dcr export 04a36d38 --full-tree  # Export all steps incl. branches
-.venv/bin/dcr html                # Generate HTML overview
+.venv/bin/dcr html                # Generate static HTML overview
+.venv/bin/dcr serve               # Launch local HTTP server (interactive overview + refresh + drawer)
+.venv/bin/dcr serve --port 9000 --open   # Custom port + open browser
+.venv/bin/dcr serve --no-sync             # Skip initial sync (click Refresh to sync later)
 ```

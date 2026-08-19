@@ -39,20 +39,22 @@ python3 -m venv .venv
 ├── src/
 │   └── dcr/               # Main package
 │       ├── __init__.py
-│       ├── server.py      # MCP server (rejected — see ADR-0004)
 │       ├── devin_local.py # Devin Local SQLite reader (sessions.db → TrajectoryInfo)
 │       ├── decrypt.py     # .pb decryption module
 │       ├── parser.py      # Protobuf parsing (CortexTrajectory)
 │       ├── indexer.py     # SQLite + FTS5 indexing
 │       ├── search.py      # Search engine
-│       ├── cli.py        # CLI interface (dcr)
+│       ├── cli.py         # CLI interface (dcr) — 8 subcommands
+│       ├── html_render.py # Shared HTML rendering (dcr html + dcr serve) — ADR-0010
+│       ├── serve.py       # Local HTTP server (dcr serve) — ADR-0010
 │       └── models.py      # Pydantic models
 ├── tests/
 │   ├── test_decrypt.py
 │   ├── test_parser.py
 │   ├── test_indexer.py
 │   ├── test_search.py
-│   └── test_cli.py
+│   ├── test_cli.py
+│   └── test_serve.py      # dcr serve HTTP server tests
 └── artifacts/             # Decrypted/exported files (gitignored)
 ```
 

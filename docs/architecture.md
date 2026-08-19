@@ -1,6 +1,6 @@
 # Architecture — Devin Conversations Retriever
 
-> Last updated: 2026-07-31 (M8 complete — all phases done, 220 tests, @conversation skill)
+> Last updated: 2026-08-19 (chantier `dcr-serve` — serveur HTTP local + panneau latéral, ADR-0010, 267 tests)
 
 ## Overview
 
@@ -50,8 +50,18 @@
          ▼
   ┌─────────────┐
   │  cli.py      │  Command-line interface
-  │              │  sync, search, list, show, export, status, html
-  └─────────────┘
+  │              │  sync, search, list, show, export, status, html, serve
+  └──────┬──────┘
+         │
+         ▼
+  ┌─────────────────┐    ┌──────────────────┐
+  │  html_render.py  │    │  serve.py         │
+  │  (shared render) │    │  (HTTP server)    │
+  │  overview table  │◄───│  GET /            │
+  │  + sort script   │    │  GET /api/...     │
+  │  + refresh JS    │    │  127.0.0.1 only   │
+  │  + drawer JS     │    │  (ADR-0010)       │
+  └─────────────────┘    └──────────────────┘
 ```
 
 > **Key principle**: The SQLite database is a **permanent archive**. Once a conversation
@@ -158,9 +168,33 @@
   - `dcr show <cascade_id>` — Show conversation details (supports UUID prefix, slug, or numeric DB id). Displays thinking/tool_calls enrichment flags (`{T}`, `{C}`), tool calls summary. `--full-tree` shows lateral branches (`on_main_chain=0`); default = main chain only.
   - `dcr export <cascade_id>` — Export conversation as structured markdown (rounds → steps with full content, thinking in collapsible `<details>`, tool calls with arguments, checkpoints). Supports `-o/--output`, `--full-tree`, UUID prefix, slug, or numeric DB id.
   - `dcr status` — Database statistics (per-source breakdown: cascade vs devin_local, tool_call_count)
-  - `dcr html` — Generate sortable HTML overview (`-o/--output`), date columns use `data-sort` attribute with Unix timestamp for correct numeric sorting
-- **Auto-sync**: Enabled by default for `search`, `list`, `html` (disable with `--no-sync`)
+  - `dcr html` — Generate sortable HTML overview (`-o/--output`), date columns use `data-sort` attribute with Unix timestamp for correct numeric sorting. Uses `html_render.render_overview_html` (shared with `dcr serve`).
+  - `dcr serve` — Launch a local HTTP server (stdlib `http.server`) for interactive overview. `--port` (default 8765), `--host` (default 127.0.0.1, non-loopback refused without `--allow-network`), `--no-sync`, `--open`. See `serve.py` and ADR-0010.
+- **Auto-sync**: Enabled by default for `search`, `list`, `html`, `serve` (disable with `--no-sync` for `serve`)
 - **Global option**: `--db <path>` to override database location
+
+### `html_render.py` — Shared HTML Rendering (ADR-0010)
+
+- **Status**: Completed (chantier `dcr-serve`, 2026-08-19)
+- **Purpose**: Centralise le rendu HTML de l'overview pour éviter la duplication entre `dcr html` (statique) et `dcr serve` (interactif). Évite l'import circulaire `cli.py` ↔ `serve.py`.
+- **Public API**:
+  - `render_overview_html(convs, *, with_refresh_button=False) -> str` — fragment HTML (stats + tableau + script de tri, bouton Refresh + JS fetch + drawer si `with_refresh_button=True`)
+  - `render_overview_page(convs, *, with_refresh_button=False, title=...) -> str` — document HTML complet encapsulant le fragment
+- **Mode statique** (`dcr html`, `with_refresh_button=False`) : tableau + script de tri uniquement
+- **Mode interactif** (`dcr serve`, `with_refresh_button=True`) : tableau + bouton Refresh (fetch `/api/conversations` + re-render `<tbody>`) + drawer latéral (clic ligne → fetch `/api/conversation/<id>/summary` → render panneau, Échap/overlay ferme, clic autre ligne = remplacement)
+- **Sécurité** : échappement HTML systématique (`html.escape` côté Python, `_esc` côté JS) sur tous les champs dynamiques
+
+### `serve.py` — Local HTTP Server (ADR-0010)
+
+- **Status**: Completed (chantier `dcr-serve`, 2026-08-19)
+- **Purpose**: Serveur HTTP local pour overview interactif (refresh + panneau latéral). Distinct d'ADR-0004 (MCP rejeté) — ici consommation visuelle humaine via navigateur, pas de coût token.
+- **Stack**: stdlib uniquement (`http.server.ThreadingHTTPServer` + `BaseHTTPRequestHandler` + `urllib.parse` + `re`), zéro nouvelle dépendance.
+- **Endpoints**:
+  - `GET /` — page HTML complète (sync + re-render à chaque requête via `render_overview_page` avec `with_refresh_button=True`)
+  - `GET /api/conversations` — JSON : déclenche `Indexer.sync()` (sous `threading.Lock` anti-double-sync) puis renvoie `{"conversations": [...], "sync_info": {...}, "generated_at": "..."}`
+  - `GET /api/conversation/<id>/summary` — JSON : `{"conversation": {métadonnées}, "last_checkpoint": {...}|None}` (read-only, pas de sync, pas de lock). 400 sur id non-entier, 404 si absent.
+- **Sécurité** (ADR-0010) : bind `127.0.0.1` par défaut. `validate_host` refuse toute adresse non-loopback (hors `127.0.0.0/8` et `::1`) sans flag `--allow-network` explicite + warning. Les conversations peuvent contenir du code projet/secrets.
+- **Primitive partagée** : `Indexer.get_conversation_summary(db_id)` (lue par l'endpoint summary) est une primitive réutilisable — le futur `dcr export --mode summary` (ADR-0009 pending) pourra la réutiliser.
 
 ### `server.py` — MCP Server (Rejected)
 
@@ -175,8 +209,9 @@
    - **Devin Local**: `~/.local/share/devin/cli/sessions.db` (read-only) → read sessions + **all** `message_nodes` (full tree, `json.loads(chat_message)` per node) → compute `on_main_chain` via tip→root walk → index (incremental on `last_activity_at`). Compaction nodes → `checkpoints`. Missing sessions → archive (never delete).
 2. **On `dcr search`**: Auto-sync (indexes new/modified, archives stale) → FTS5 query across rounds/steps/checkpoints → ranked results with snippets
 3. **On `dcr show`**: Fetch conversation from SQLite → display metadata, rounds, steps, checkpoints
-4. **On `dcr html`**: Auto-sync → generate sortable HTML table of all conversations
+4. **On `dcr html`**: Auto-sync → generate sortable HTML table of all conversations (via `html_render.render_overview_page`)
 5. **On `dcr export`**: Fetch conversation from SQLite → output structured markdown with rounds, steps (full content text), and checkpoints to stdout or file
+6. **On `dcr serve`**: Launch local HTTP server (127.0.0.1). `GET /` sync + re-render la page à chaque hit (un reload navigateur déclenche un sync complet). Bouton Refresh → `GET /api/conversations` (sync + JSON) → re-render `<tbody>` sans reload. Clic ligne → `GET /api/conversation/<id>/summary` (read-only, `Indexer.get_conversation_summary`) → drawer latéral. `threading.Lock` anti-double-sync sous `ThreadingHTTPServer`.
 
 ## Dependencies
 

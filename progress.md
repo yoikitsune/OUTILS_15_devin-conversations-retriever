@@ -1,10 +1,10 @@
 # progress.md — Living Status Board
 
-> Last updated: 2026-08-18 (B6 — pending questions invisibles dans `dcr export`)
+> Last updated: 2026-08-19 (chantier `dcr-serve` complet — serveur HTTP local + refresh + panneau latéral)
 
 ## Current Phase: Post-M8 — Export Modes (ADR-0009)
 
-M2–M6 complete. M7 (MCP server) rejected (ADR-0004). M8 complete (all phases). ADR-0007 + ADR-0008 (skill distribution + XDG paths) done.
+M2–M6 complete. M7 (MCP server) rejected (ADR-0004). M8 complete (all phases). ADR-0007 + ADR-0008 (skill distribution + XDG paths) done. **Chantier `dcr-serve` complet (2026-08-19)** : serveur HTTP local (`dcr serve`) avec refresh du tableau + panneau latéral de détail au clic sur une ligne (ADR-0010).
 
 **ADR-0009** (2026-08-09): export modes based on usage audit — audit of 24 conversations using `dcr` revealed 88% of exports are filtered by the agent with shell pipes (`head`, `sed -n`, `grep`, `wc`). Four modes introduced: `dialogue` (default for stdout), `audit`, `summary`, `full` (default for `-o`). Root cause: `session_summary` in checkpoints represents 70–90% of export size (O(N²) growth). Full audit: `docs/export-modes-audit.md`. **Implementation pending.**
 
@@ -27,6 +27,7 @@ M2–M6 complete. M7 (MCP server) rejected (ADR-0004). M8 complete (all phases).
 | M7 | MCP server (`server.py`) + tests | Rejected | CLI over MCP — voir ADR-0004. Coût token permanent pour usage occasionnel, 0/9 critères favorables au MCP |
 | M8 | Devin Local integration (Phase 1A) + Cascade enrichment (Phase 1B, cancelled) + Enrichment (Phase 2) + Schema resilience (Phase 3) + @conversation skill (Phase 4) | **Completed** | 2026-07-31 — Phase 1A: `devin_local.py`, schéma unifié, sync() auto-dispatch, 53 tests. Phase 2: `tool_calls` table + FTS5, `--source-type`, `--full-tree`, thinking/tool_calls display, 14 tests. Phase 3: `dcr status` schema version, `check_devin_schema.py`, `test_schema_compat.py` (17 tests, CI tripwire), ADR-0006. Phase 4: `@conversation` skill (`dcr-conversation/SKILL.md`), `global_rules.md` update, 12 tests. **220 tests total**. Phase 1B **annulée**. **M8 complet.** |
 | M9 | Export modes (ADR-0009) | **Planned** | 2026-08-09 — ADR-0009 accepted. Four modes: `dialogue` (default stdout), `audit`, `summary`, `full` (default `-o`). Based on audit of 24 conversations (`docs/export-modes-audit.md`). Implementation pending. |
+| — | `dcr serve` — serveur HTTP local (ADR-0010) | **Completed** | 2026-08-19 — Chantier `features/dcr-serve` mergé dans main. Phase 1 : serveur HTTP stdlib (`http.server`), commande `dcr serve` (--port/--host/--allow-network/--no-sync/--open), bouton Refresh avec sync + re-render sans reload, bind 127.0.0.1 par défaut. Phase 2 : panneau latéral (drawer) au clic sur une ligne, endpoint `/api/conversation/<id>/summary`, `Indexer.get_conversation_summary`, event delegation JS (survit au refresh), Échap/overlay ferme. Modules : `src/dcr/serve.py`, `src/dcr/html_render.py` (rendu partagé avec `cmd_html`). 267 tests (38 nouveaux : 19 test_serve + 6 test_indexer summary + 13 CLI serve). ADR-0010. |
 
 > Tests are integrated into each milestone (M2–M7), not a separate milestone.
 
@@ -98,7 +99,7 @@ M2–M6 complete. M7 (MCP server) rejected (ADR-0004). M8 complete (all phases).
 
 ## What's In Progress
 
-Bug B6 fixed (2026-08-18): pending `ask_user_question` calls were invisible in `dcr export` (both `dialogue` and `full` modes) — same root cause as B5 but in `cmd_export` instead of `cmd_show`. The `pending_step_ids` exception and the "Pending questions" section existed only in `cmd_show`. Caught by conversation 393 where the agent repeatedly ran `dcr export 394` and could not find the question that `dcr show 394` displayed correctly. Fix: ported the exception + added a "Pending questions" section at the end of `cmd_export`. 55 CLI tests passing (3 new). 240 total tests.
+Nothing in progress. Chantier `dcr-serve` completed (2026-08-19) — see M-row above and `docs/handoffs/HANDOFF_phase2.md`.
 
 ## What's Blocked
 
@@ -185,8 +186,8 @@ If you're picking up this project in a new session:
 13. DB location: `~/.local/share/dcr/dcr.db` — 216 conversations (112 cascade + 104 devin_local), 25917 steps, 1141 rounds, 3075 checkpoints
 14. HTML overview: `~/.local/share/dcr/conversations.html`
 15. **M8 Phase 1A completed** — `devin_local.py` reader (full-tree, `on_main_chain`, compaction checkpoints), unified schema (`source_type` + tree columns), `sync()` auto-dispatch, CLI per-source display. See M8 section above and `docs/decisions/0005-unified-schema-devin-local.md`.
-16. Total tests: 240 (10 decrypt + 23 parser + 38 indexer + 26 search + 55 CLI + 32 devin_local + 27 indexer_devin_local + 17 schema_compat + 12 skill_conversation), all passing
-17. CLI usage: `dcr sync`, `dcr search <query>`, `dcr list [-p <project>]`, `dcr show <id_or_uuid>`, `dcr export <id_or_uuid> [-o file]`, `dcr status`, `dcr html`
+16. Total tests: 267 (10 decrypt + 23 parser + 44 indexer + 26 search + 58 CLI + 32 devin_local + 27 indexer_devin_local + 17 schema_compat + 12 skill_conversation + 19 serve — dont 6 indexer summary + 13 serve summary/drawer), all passing
+17. CLI usage: `dcr sync`, `dcr search <query>`, `dcr list [-p <project>]`, `dcr show <id_or_uuid>`, `dcr export <id_or_uuid> [-o file]`, `dcr status`, `dcr html`, **`dcr serve [--port 8765] [--host 127.0.0.1] [--allow-network] [--no-sync] [--open]`** (serveur HTTP local — ADR-0010)
 18. **Devin Local source**: `~/.local/share/devin/cli/sessions.db` — SQLite plaintext, 104 sessions, 6575 message_nodes, schema version 16 (refinery migrations). No encryption. Opened in `mode=ro`. Full-tree indexing (all nodes incl. lateral branches), `on_main_chain` via tip→root walk, `thinking`/`tool_calls` captured from `chat_message` JSON.
 19. **Cascade source**: `~/.codeium/windsurf/cascade/*.pb` — encrypted protobuf, last file 2026-07-29. Parser currently discards thinking (field 3) and tool_calls (field 7) — **enrichissement annulé (Phase 1B)**, Cascade va être abandonné. Le code reste pour l'archive.
 20. **Next steps**: **M8 is complete.** No pending phases. Possible future work: CI integration of `check_devin_schema.py` (nightly), HTML overview enrichment (thinking/tool_calls display), performance optimization for large archives.

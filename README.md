@@ -32,8 +32,11 @@ python3 -m venv .venv
 # Show a specific conversation (prefix matching works)
 .venv/bin/dcr show 04a36d38
 
-# Generate HTML overview
+# Generate static HTML overview
 .venv/bin/dcr html
+
+# Launch interactive local HTTP server (refresh + side drawer)
+.venv/bin/dcr serve --open
 
 # Check database status
 .venv/bin/dcr status
@@ -49,14 +52,24 @@ Commands:
   search     Full-text search conversations
   list       List indexed conversations
   show       Show a specific conversation (supports ID prefix)
+  export     Export a conversation as markdown
   status     Show database statistics
-  html       Generate sortable HTML overview
+  html       Generate sortable HTML overview (static)
+  serve      Launch local HTTP server (interactive overview + refresh + side drawer)
 
 Search options:
   -l, --limit N        Max results (default: 20)
   -p, --project PATH   Filter by project path
   -s, --source TABLE   Restrict to rounds|steps|checkpoints
   --no-sync            Skip auto-sync before search
+
+Serve options:
+  --port N             Port (default: 8765)
+  --host ADDR          Bind address (default: 127.0.0.1, non-loopback refused
+                       without --allow-network)
+  --allow-network      Allow non-loopback bind (with warning — no auth)
+  --no-sync            Skip initial sync
+  --open               Open the default browser at startup
 
 Global:
   --db PATH            Override database location (default: ~/.local/share/dcr/dcr.db)
@@ -85,6 +98,10 @@ Each conversation is indexed with:
               AES-256     protobuf     SQLite+FTS5    BM25       argparse
               GCM         wire-format  permanent      filters
                                          archive
+                                                            ↓
+                                              html_render.py (shared render)
+                                              serve.py (local HTTP server)
+                                              ADR-0010 — interactive overview
 ```
 
 > **The SQLite database is a permanent archive.** Once a conversation is indexed,
@@ -94,10 +111,12 @@ Each conversation is indexed with:
 |---|---|---|
 | `decrypt.py` | AES-256-GCM decryption | 10 |
 | `parser.py` | Protobuf wire-format parsing | 23 |
-| `indexer.py` | SQLite + FTS5 indexing + sync + archival | 34 |
-| `search.py` | FTS5 search with filters + auto-sync | 24 |
-| `cli.py` | CLI with 7 subcommands | 25 |
-| **Total** | | **116** |
+| `indexer.py` | SQLite + FTS5 indexing + sync + archival | 44 |
+| `search.py` | FTS5 search with filters + auto-sync | 26 |
+| `cli.py` | CLI with 8 subcommands | 58 |
+| `html_render.py` | Shared HTML rendering (dcr html + dcr serve) | — |
+| `serve.py` | Local HTTP server (dcr serve) — refresh + side drawer | 19 |
+| **Total** | | **267** |
 
 ## Database Schema
 
@@ -123,7 +142,8 @@ Each conversation is indexed with:
 - **Parsing**: `protobuf` (wire-format, no schema compilation)
 - **Search**: SQLite + FTS5 (BM25 ranking)
 - **CLI**: `argparse`
-- **Testing**: `pytest` (116 tests)
+- **HTTP server**: stdlib `http.server` (interactive overview — ADR-0010, no new dependency)
+- **Testing**: `pytest` (267 tests)
 
 ## Sources
 
@@ -136,12 +156,14 @@ Each conversation is indexed with:
 ```
 .
 ├── src/dcr/
-│   ├── decrypt.py    # AES-256-GCM decryption
-│   ├── parser.py     # Protobuf wire-format parser
-│   ├── indexer.py    # SQLite + FTS5 indexer with sync()
-│   ├── search.py     # FTS5 search engine
-│   └── cli.py        # CLI interface (dcr)
-├── tests/            # 116 tests
+│   ├── decrypt.py       # AES-256-GCM decryption
+│   ├── parser.py        # Protobuf wire-format parser
+│   ├── indexer.py       # SQLite + FTS5 indexer with sync()
+│   ├── search.py        # FTS5 search engine
+│   ├── cli.py           # CLI interface (dcr) — 8 subcommands
+│   ├── html_render.py   # Shared HTML rendering (dcr html + dcr serve)
+│   └── serve.py         # Local HTTP server (dcr serve) — ADR-0010
+├── tests/            # 267 tests
 ├── docs/             # Architecture, ADRs, index
 ├── progress.md       # Living status board
 └── pyproject.toml    # Dependencies + entry points
