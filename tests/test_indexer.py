@@ -399,6 +399,129 @@ def test_get_conversation_by_db_id_not_found(indexer: Indexer):
     assert indexer.get_conversation_by_db_id(99999) is None
 
 
+# --- get_conversation_summary tests (phase 2) ---
+
+
+def test_get_conversation_summary_returns_metadata_and_last_checkpoint(
+    indexer: Indexer, sample_trajectory: TrajectoryInfo
+):
+    """get_conversation_summary returns conversation metadata + last checkpoint."""
+    conv_id = indexer.index_trajectory(sample_trajectory, cascade_id="c1")
+    summary = indexer.get_conversation_summary(conv_id)
+    assert summary is not None
+    conv = summary["conversation"]
+    assert conv["cascade_id"] == "c1"
+    assert conv["title"] == sample_trajectory.title or conv["title"] is None
+    cp = summary["last_checkpoint"]
+    assert cp is not None
+    assert cp["user_intent"] == "User asked about protobuf parsing"
+    assert cp["session_summary"] == "Explained protobuf wire format parsing"
+    assert cp["code_change_summary"] == "No code changes"
+    # edited_files is stored as "\n".join(...) and returned as a list.
+    assert isinstance(cp["edited_files"], list)
+
+
+def test_get_conversation_summary_edited_files_split_as_list(
+    indexer: Indexer, tmp_path: Path
+):
+    """edited_files stored as '\\n'-joined string is returned as a list,
+    with empty entries stripped."""
+    traj = TrajectoryInfo(
+        cascade_id="c-edited",
+        steps=[StepInfo(index=0)],
+        checkpoints=[
+            CheckpointInfo(
+                step_index=0,
+                checkpoint_index=0,
+                user_intent="intent",
+                edited_files=["src/a.py", "src/b.py", "  ", ""],
+            ),
+        ],
+    )
+    conv_id = indexer.index_trajectory(traj, cascade_id="c-edited")
+    summary = indexer.get_conversation_summary(conv_id)
+    assert summary is not None
+    cp = summary["last_checkpoint"]
+    assert cp["edited_files"] == ["src/a.py", "src/b.py"]
+
+
+def test_get_conversation_summary_not_found(indexer: Indexer):
+    """get_conversation_summary returns None for unknown id."""
+    assert indexer.get_conversation_summary(99999) is None
+
+
+def test_get_conversation_summary_no_checkpoint(indexer: Indexer):
+    """get_conversation_summary returns last_checkpoint=None when the
+    conversation has no checkpoint row."""
+    traj = TrajectoryInfo(
+        cascade_id="c-no-cp",
+        steps=[StepInfo(index=0)],
+        checkpoints=[],
+    )
+    conv_id = indexer.index_trajectory(traj, cascade_id="c-no-cp")
+    summary = indexer.get_conversation_summary(conv_id)
+    assert summary is not None
+    assert summary["conversation"]["cascade_id"] == "c-no-cp"
+    assert summary["last_checkpoint"] is None
+
+
+def test_get_conversation_summary_tiebreak_checkpoint_index(
+    indexer: Indexer
+):
+    """When multiple checkpoints share the same step_index, the one with the
+    highest checkpoint_index is returned (tie-break rule, phase 2 review)."""
+    traj = TrajectoryInfo(
+        cascade_id="c-tie",
+        steps=[StepInfo(index=5)],
+        checkpoints=[
+            CheckpointInfo(
+                step_index=5, checkpoint_index=0,
+                user_intent="first at step 5",
+            ),
+            CheckpointInfo(
+                step_index=5, checkpoint_index=2,
+                user_intent="third at step 5 (highest cp index)",
+            ),
+            CheckpointInfo(
+                step_index=5, checkpoint_index=1,
+                user_intent="second at step 5",
+            ),
+            CheckpointInfo(
+                step_index=3, checkpoint_index=0,
+                user_intent="earlier step",
+            ),
+        ],
+    )
+    conv_id = indexer.index_trajectory(traj, cascade_id="c-tie")
+    summary = indexer.get_conversation_summary(conv_id)
+    assert summary is not None
+    cp = summary["last_checkpoint"]
+    assert cp is not None
+    assert cp["step_index"] == 5
+    assert cp["checkpoint_index"] == 2
+    assert cp["user_intent"] == "third at step 5 (highest cp index)"
+
+
+def test_get_conversation_summary_picks_highest_step_index(indexer: Indexer):
+    """The last checkpoint is the one with the highest step_index."""
+    traj = TrajectoryInfo(
+        cascade_id="c-steps",
+        steps=[StepInfo(index=0), StepInfo(index=10)],
+        checkpoints=[
+            CheckpointInfo(step_index=2, checkpoint_index=0, user_intent="early"),
+            CheckpointInfo(step_index=10, checkpoint_index=0, user_intent="latest"),
+            CheckpointInfo(step_index=7, checkpoint_index=0, user_intent="middle"),
+        ],
+    )
+    conv_id = indexer.index_trajectory(traj, cascade_id="c-steps")
+    summary = indexer.get_conversation_summary(conv_id)
+    assert summary is not None
+    cp = summary["last_checkpoint"]
+    assert cp is not None
+    assert cp["step_index"] == 10
+    assert cp["user_intent"] == "latest"
+
+
 # --- get_conversation tests ---
 
 

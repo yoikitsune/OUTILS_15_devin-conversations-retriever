@@ -974,6 +974,74 @@ class Indexer:
             return None
         return self._fetch_conversation(row[0])
 
+    def get_conversation_summary(self, db_id: int) -> dict[str, Any] | None:
+        """Get a conversation summary (metadata + last checkpoint) by DB ID.
+
+        Read-only primitive shared by ``dcr serve`` (side drawer, phase 2)
+        and the future ``dcr export --mode summary`` (ADR-0009 pending —
+        not implemented in this chantier). No sync is performed.
+
+        The "last checkpoint" is the one with the highest ``step_index``,
+        tie-broken by ``checkpoint_index`` (``ORDER BY step_index DESC,
+        checkpoint_index DESC LIMIT 1``). ``edited_files`` is stored in the
+        DB as a ``"\\n"``-joined string and is returned as a list (empty
+        entries stripped).
+
+        Args:
+            db_id: The numeric ID (autoincrement primary key) of the
+                conversation.
+
+        Returns:
+            ``None`` if the conversation does not exist. Otherwise a dict::
+
+                {
+                  "conversation": {<conversation metadata columns>},
+                  "last_checkpoint": {
+                    "user_intent", "session_summary", "code_change_summary",
+                    "memory_summary", "edited_files": list[str],
+                    "conversation_title", "step_index", "checkpoint_index"
+                  } | None
+                }
+
+            ``last_checkpoint`` is ``None`` when the conversation has no
+            checkpoint row.
+        """
+        cur = self.conn.execute(
+            """SELECT id, cascade_id, trajectory_id, title,
+                      trajectory_type, source, project_path, git_branch, model,
+                      created_at, updated_at, step_count, round_count,
+                      checkpoint_count, pb_mtime, indexed_at,
+                      archived, archived_at,
+                      source_type, agent_mode, credit_cost, acu_cost
+               FROM conversations WHERE id = ?""",
+            (db_id,),
+        )
+        row = cur.fetchone()
+        if row is None:
+            return None
+        columns = [d[0] for d in cur.description]
+        conv = dict(zip(columns, row))
+
+        cur = self.conn.execute(
+            """SELECT step_index, checkpoint_index,
+                      user_intent, session_summary, code_change_summary,
+                      memory_summary, conversation_title, edited_files
+               FROM checkpoints WHERE conversation_id = ?
+               ORDER BY step_index DESC, checkpoint_index DESC
+               LIMIT 1""",
+            (db_id,),
+        )
+        cp_row = cur.fetchone()
+        last_checkpoint: dict[str, Any] | None = None
+        if cp_row is not None:
+            cp_columns = [d[0] for d in cur.description]
+            cp = dict(zip(cp_columns, cp_row))
+            edited = cp.get("edited_files") or ""
+            cp["edited_files"] = [f for f in edited.split("\n") if f.strip()]
+            last_checkpoint = cp
+
+        return {"conversation": conv, "last_checkpoint": last_checkpoint}
+
     def _fetch_conversation(self, conv_id: int) -> dict[str, Any] | None:
         """Fetch full conversation data by numeric ID."""
         cur = self.conn.execute(

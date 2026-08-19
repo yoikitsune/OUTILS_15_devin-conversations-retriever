@@ -309,6 +309,151 @@ def test_serve_api_conversations_handles_error(serve_db: Path, monkeypatch):
         assert "boom-sync" in data["error"]
 
 
+# --- /api/conversation/<id>/summary (phase 2) ---
+
+
+def _first_conv_id(ctx: "_ServerCtx") -> int:
+    """Return the db id of the first conversation via /api/conversations."""
+    data = json.loads(ctx.get("/api/conversations").read().decode("utf-8"))
+    convs = data["conversations"]
+    assert convs, "expected at least one conversation in the test DB"
+    return int(convs[0]["id"])
+
+
+def test_serve_api_summary_returns_json(serve_db: Path, monkeypatch):
+    """GET /api/conversation/<id>/summary returns JSON with conversation +
+    last_checkpoint."""
+    monkeypatch.setattr("dcr.devin_local.DEFAULT_DEVIN_LOCAL_DB", "/nonexistent/dl.db")
+    with _start_server(serve_db) as ctx:
+        cid = _first_conv_id(ctx)
+        resp = ctx.get(f"/api/conversation/{cid}/summary")
+        assert resp.status == 200
+        assert "application/json" in resp.headers.get("Content-Type", "")
+        data = json.loads(resp.read().decode("utf-8"))
+        assert "conversation" in data
+        assert "last_checkpoint" in data
+        conv = data["conversation"]
+        assert conv["id"] == cid
+        assert conv["cascade_id"] == "cascade-serve-001"
+        cp = data["last_checkpoint"]
+        assert cp is not None
+        assert cp["user_intent"] == "Protobuf Parsing Guide\nUser wants to parse protobuf data"
+        assert cp["session_summary"] == "Explained protobuf wire format"
+        # edited_files is always a list in the API payload.
+        assert isinstance(cp["edited_files"], list)
+
+
+def test_serve_api_summary_400_on_non_integer_id(serve_db: Path, monkeypatch):
+    """GET /api/conversation/abc/summary returns 400 (non-integer id)."""
+    monkeypatch.setattr("dcr.devin_local.DEFAULT_DEVIN_LOCAL_DB", "/nonexistent/dl.db")
+    with _start_server(serve_db) as ctx:
+        with pytest.raises(urllib.error.HTTPError) as exc_info:
+            ctx.get("/api/conversation/abc/summary")
+        assert exc_info.value.code == 400
+        body = exc_info.value.read().decode("utf-8")
+        data = json.loads(body)
+        assert "error" in data
+
+
+def test_serve_api_summary_404_on_unknown_id(serve_db: Path, monkeypatch):
+    """GET /api/conversation/99999/summary returns 404 (unknown id)."""
+    monkeypatch.setattr("dcr.devin_local.DEFAULT_DEVIN_LOCAL_DB", "/nonexistent/dl.db")
+    with _start_server(serve_db) as ctx:
+        with pytest.raises(urllib.error.HTTPError) as exc_info:
+            ctx.get("/api/conversation/99999/summary")
+        assert exc_info.value.code == 404
+        body = exc_info.value.read().decode("utf-8")
+        data = json.loads(body)
+        assert "error" in data
+
+
+def test_serve_api_summary_edited_files_is_list(tmp_path: Path, monkeypatch):
+    """edited_files is returned as a JSON list (not a '\\n'-joined string)."""
+    monkeypatch.setattr("dcr.devin_local.DEFAULT_DEVIN_LOCAL_DB", "/nonexistent/dl.db")
+    import dcr.indexer as indexer_mod
+
+    monkeypatch.setattr(indexer_mod, "DEFAULT_CASCADE_DIR", tmp_path / "no-cascade")
+
+    traj = TrajectoryInfo(
+        trajectory_id="traj-edited",
+        cascade_id="cascade-edited",
+        trajectory_type=1,
+        source=2,
+        project_path="/home/user/projects/edited",
+        git_branch="main",
+        model="glm-5-2",
+        steps=[StepInfo(index=0, type=0, status=1, variant_field=19, content_text="x")],
+        checkpoints=[
+            CheckpointInfo(
+                step_index=0,
+                checkpoint_index=0,
+                user_intent="intent",
+                session_summary="summary",
+                code_change_summary="changes",
+                memory_summary="memory",
+                edited_files=["src/a.py", "src/b.py", "  ", ""],
+            ),
+        ],
+        rounds=[],
+    )
+    db = tmp_path / "edited.db"
+    idx = Indexer(db_path=db)
+    idx.init_schema()
+    cid = idx.index_trajectory(traj, cascade_id="cascade-edited")
+    idx.close()
+
+    with _start_server(db) as ctx:
+        resp = ctx.get(f"/api/conversation/{cid}/summary")
+        assert resp.status == 200
+        data = json.loads(resp.read().decode("utf-8"))
+        cp = data["last_checkpoint"]
+        assert cp["edited_files"] == ["src/a.py", "src/b.py"]
+
+
+def test_serve_api_summary_no_checkpoint(tmp_path: Path, monkeypatch):
+    """A conversation with no checkpoint returns last_checkpoint=None."""
+    monkeypatch.setattr("dcr.devin_local.DEFAULT_DEVIN_LOCAL_DB", "/nonexistent/dl.db")
+    import dcr.indexer as indexer_mod
+
+    monkeypatch.setattr(indexer_mod, "DEFAULT_CASCADE_DIR", tmp_path / "no-cascade")
+
+    traj = TrajectoryInfo(
+        trajectory_id="traj-nocp",
+        cascade_id="cascade-nocp",
+        trajectory_type=1,
+        source=2,
+        steps=[StepInfo(index=0, type=0, status=1, variant_field=19, content_text="x")],
+        checkpoints=[],
+        rounds=[],
+    )
+    db = tmp_path / "nocp.db"
+    idx = Indexer(db_path=db)
+    idx.init_schema()
+    cid = idx.index_trajectory(traj, cascade_id="cascade-nocp")
+    idx.close()
+
+    with _start_server(db) as ctx:
+        resp = ctx.get(f"/api/conversation/{cid}/summary")
+        assert resp.status == 200
+        data = json.loads(resp.read().decode("utf-8"))
+        assert data["last_checkpoint"] is None
+        assert data["conversation"]["cascade_id"] == "cascade-nocp"
+
+
+def test_serve_root_has_drawer_markup(serve_db: Path, monkeypatch):
+    """GET / includes the side drawer markup (overlay + aside + close button)
+    in serve mode (phase 2)."""
+    monkeypatch.setattr("dcr.devin_local.DEFAULT_DEVIN_LOCAL_DB", "/nonexistent/dl.db")
+    with _start_server(serve_db) as ctx:
+        body = ctx.get("/").read().decode("utf-8")
+        assert 'id="drawer-overlay"' in body
+        assert 'id="drawer"' in body
+        assert 'id="drawer-close"' in body
+        assert 'id="drawer-content"' in body
+        # Rows carry data-id for the click handler.
+        assert "data-id=" in body
+
+
 # --- Host validation ---
 
 

@@ -6,12 +6,12 @@ Uses only the Python standard library (``http.server`` +
 - ``GET /``                 — HTML page (overview table + Refresh button)
 - ``GET /api/conversations`` — JSON: triggers ``Indexer.sync()`` then returns
   the up-to-date conversation list.
+- ``GET /api/conversation/<id>/summary`` — JSON: conversation metadata +
+  last checkpoint (read-only, no sync). Powers the side drawer (phase 2).
 
 The server binds to ``127.0.0.1`` by default. Non-loopback hosts are refused
 unless ``--allow-network`` is passed (security: conversations may contain
 project code/secrets).
-
-Phase 2 will add ``GET /api/conversation/<id>/summary`` for the side drawer.
 """
 
 from __future__ import annotations
@@ -20,6 +20,7 @@ import datetime
 import html as html_mod
 import ipaddress
 import json
+import re
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -96,6 +97,13 @@ def _sync_and_list(db_path: Path | str | None) -> tuple[list[dict[str, Any]], di
     return convs, trimmed
 
 
+# Matches ``/api/conversation/<id>/summary`` — the ``id`` capture is
+# validated as an int by the handler (400 on non-integer, e.g. ``abc``).
+# A permissive capture (``[^/]+``) is used instead of ``\d+`` so non-integer
+# ids reach the handler and get a 400 instead of falling through to 404.
+_SUMMARY_PATH_RE = re.compile(r"^/api/conversation/([^/]+)/summary$")
+
+
 def make_handler(db_path: Path | str | None) -> type[BaseHTTPRequestHandler]:
     """Build a ``BaseHTTPRequestHandler`` subclass capturing the server config.
 
@@ -161,6 +169,10 @@ def make_handler(db_path: Path | str | None) -> type[BaseHTTPRequestHandler]:
             if path == "/api/conversations":
                 self._handle_api_conversations()
                 return
+            m = _SUMMARY_PATH_RE.fullmatch(path)
+            if m is not None:
+                self._handle_api_conversation_summary(m.group(1))
+                return
             self._send_text(404, "Not Found")
 
         def _handle_root(self) -> None:
@@ -198,6 +210,33 @@ def make_handler(db_path: Path | str | None) -> type[BaseHTTPRequestHandler]:
                 "generated_at": datetime.datetime.now().strftime("%Y-%m-%d %H:%M"),
             }
             self._send_json(200, payload)
+
+        def _handle_api_conversation_summary(self, raw_id: str) -> None:
+            """Return the conversation summary (metadata + last checkpoint).
+
+            Read-only (no sync, no lock needed — the summary is a single
+            short read). 400 on non-integer id, 404 if the conversation does
+            not exist, otherwise JSON ``{"conversation": ..., "last_checkpoint":
+            ... | None}``.
+            """
+            try:
+                db_id = int(raw_id)
+            except ValueError:
+                self._send_json(400, {"error": f"Invalid conversation id: {raw_id!r}"})
+                return
+            try:
+                idx = Indexer(db_path=self._db_path)
+                try:
+                    summary = idx.get_conversation_summary(db_id)
+                finally:
+                    idx.close()
+            except Exception as exc:  # pragma: no cover - defensive
+                self._send_json(500, {"error": str(exc)})
+                return
+            if summary is None:
+                self._send_json(404, {"error": f"Conversation {db_id} not found"})
+                return
+            self._send_json(200, summary)
 
     return _Handler
 

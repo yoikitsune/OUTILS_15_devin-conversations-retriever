@@ -47,6 +47,25 @@ _PAGE_STYLE = """
   #refresh-btn:disabled { opacity: 0.6; cursor: wait; }
   #refresh-status { font-size: 0.85rem; color: #666; }
   #error-banner { background: #fff3f3; border: 1px solid #f5c2c2; color: #a33; padding: 0.5rem 0.75rem; border-radius: 6px; margin-bottom: 1rem; display: none; font-size: 0.85rem; }
+  tr[data-id] { cursor: pointer; }
+  #drawer-overlay { position: fixed; inset: 0; background: rgba(0,0,0,0.3); display: none; z-index: 40; }
+  #drawer-overlay.open { display: block; }
+  #drawer { position: fixed; top: 0; right: 0; height: 100vh; width: 480px; max-width: 90vw; background: white; box-shadow: -2px 0 8px rgba(0,0,0,0.15); transform: translateX(100%); transition: transform 0.2s ease; z-index: 50; overflow-y: auto; padding: 1.25rem 1.5rem; box-sizing: border-box; }
+  #drawer.open { transform: translateX(0); }
+  #drawer-close { position: absolute; top: 0.75rem; right: 1rem; font-size: 1.5rem; line-height: 1; background: none; border: none; cursor: pointer; color: #666; }
+  #drawer-close:hover { color: #222; }
+  #drawer h2 { font-size: 1.15rem; margin: 0 0 0.5rem; padding-right: 1.5rem; }
+  #drawer .drawer-meta { color: #666; font-size: 0.8rem; margin-bottom: 1rem; }
+  #drawer .drawer-section { margin-bottom: 1.25rem; }
+  #drawer .drawer-section h3 { font-size: 0.8rem; text-transform: uppercase; color: #666; margin: 0 0 0.4rem; letter-spacing: 0.03em; }
+  #drawer .drawer-section p, #drawer .drawer-section li { font-size: 0.85rem; line-height: 1.5; margin: 0; word-break: break-word; white-space: pre-wrap; }
+  #drawer .drawer-section ul { margin: 0; padding-left: 1.2rem; }
+  #drawer .drawer-empty { color: #999; font-style: italic; font-size: 0.85rem; }
+  #drawer .drawer-loading { color: #666; font-size: 0.85rem; }
+  #drawer .drawer-error { color: #a33; font-size: 0.85rem; }
+  #drawer .kv { display: grid; grid-template-columns: 7rem 1fr; gap: 0.25rem 0.5rem; font-size: 0.85rem; }
+  #drawer .kv dt { color: #666; }
+  #drawer .kv dd { margin: 0; word-break: break-word; }
 """
 
 # Sort script shared by both modes (clickable column headers).
@@ -99,7 +118,7 @@ _REFRESH_SCRIPT = """
   function _buildRow(c) {
     const createdTs = c.created_at || 0;
     const updatedTs = c.updated_at || 0;
-    return '<tr>'
+    return '<tr data-id="' + c.id + '">'
       + '<td>' + c.id + '</td>'
       + '<td class="title">' + _esc(c.title || '—') + '</td>'
       + '<td>' + _esc(_shortenHome(c.project_path)) + '</td>'
@@ -148,6 +167,117 @@ _REFRESH_SCRIPT = """
   });
 """
 
+# Side drawer script (phase 2). Bound to ``<tr data-id="...">`` clicks.
+# Fetches ``/api/conversation/<id>/summary`` and renders the summary in a
+# right-side drawer. Échap or overlay click closes the drawer. Clicking
+# another row replaces the content (no close/reopen — clarify Q3).
+_DRAWER_SCRIPT = """
+  (function () {
+    const overlay = document.getElementById('drawer-overlay');
+    const drawer = document.getElementById('drawer');
+    const closeBtn = document.getElementById('drawer-close');
+    const content = document.getElementById('drawer-content');
+
+    function openDrawer() {
+      overlay.classList.add('open');
+      drawer.classList.add('open');
+    }
+    function closeDrawer() {
+      overlay.classList.remove('open');
+      drawer.classList.remove('open');
+    }
+    function setLoading(msg) {
+      content.innerHTML = '<p class="drawer-loading">' + _esc(msg) + '</p>';
+    }
+    function setError(msg) {
+      content.innerHTML = '<p class="drawer-error">' + _esc(msg) + '</p>';
+    }
+    function fmtTs(ts) {
+      if (!ts) return '—';
+      const d = new Date(ts * 1000);
+      const pad = n => String(n).padStart(2, '0');
+      return d.getFullYear() + '-' + pad(d.getMonth()+1) + '-' + pad(d.getDate())
+           + ' ' + pad(d.getHours()) + ':' + pad(d.getMinutes());
+    }
+    function shortenHome(p) {
+      if (!p) return '—';
+      return p.startsWith('/home/julien/Sources/') ? '~/' + p.slice('/home/julien/Sources/'.length) : p;
+    }
+    function renderSummary(data) {
+      const c = data.conversation || {};
+      const cp = data.last_checkpoint;
+      const parts = [];
+      parts.push('<h2>' + _esc(c.title || '—') + '</h2>');
+      parts.push('<div class="drawer-meta">Conversation #' + (c.id != null ? c.id : '—') + '</div>');
+      parts.push('<div class="drawer-section"><dl class="kv">'
+        + '<dt>Project</dt><dd>' + _esc(shortenHome(c.project_path)) + '</dd>'
+        + '<dt>Branch</dt><dd>' + _esc(c.git_branch || '—') + '</dd>'
+        + '<dt>Model</dt><dd>' + _esc(c.model || '—') + '</dd>'
+        + '<dt>Source</dt><dd>' + _esc(c.source_type || '—') + '</dd>'
+        + '<dt>Created</dt><dd>' + fmtTs(c.created_at) + '</dd>'
+        + '<dt>Updated</dt><dd>' + fmtTs(c.updated_at) + '</dd>'
+        + '<dt>Steps</dt><dd>' + (c.step_count != null ? c.step_count : '—') + '</dd>'
+        + '<dt>Rounds</dt><dd>' + (c.round_count != null ? c.round_count : '—') + '</dd>'
+        + '<dt>Checkpoints</dt><dd>' + (c.checkpoint_count != null ? c.checkpoint_count : '—') + '</dd>'
+        + '<dt>Cascade</dt><dd><code>' + _esc(c.cascade_id || '—') + '</code></dd>'
+        + '</dl></div>');
+      if (cp) {
+        parts.push('<div class="drawer-section"><h3>Dernier checkpoint</h3>');
+        if (cp.user_intent) parts.push('<p><strong>User intent</strong></p><p>' + _esc(cp.user_intent) + '</p>');
+        if (cp.session_summary) parts.push('<p><strong>Session summary</strong></p><p>' + _esc(cp.session_summary) + '</p>');
+        if (cp.code_change_summary) parts.push('<p><strong>Code changes</strong></p><p>' + _esc(cp.code_change_summary) + '</p>');
+        if (cp.memory_summary) parts.push('<p><strong>Memory</strong></p><p>' + _esc(cp.memory_summary) + '</p>');
+        const files = Array.isArray(cp.edited_files) ? cp.edited_files : [];
+        if (files.length) {
+          parts.push('<p><strong>Edited files</strong></p><ul>'
+            + files.map(f => '<li><code>' + _esc(f) + '</code></li>').join('')
+            + '</ul>');
+        }
+        parts.push('</div>');
+      } else {
+        parts.push('<div class="drawer-section"><h3>Dernier checkpoint</h3>'
+          + '<p class="drawer-empty">Aucun checkpoint enregistré</p></div>');
+      }
+      content.innerHTML = parts.join('');
+    }
+
+    async function loadSummary(id) {
+      openDrawer();
+      setLoading('Chargement du résumé…');
+      try {
+        const resp = await fetch('/api/conversation/' + id + '/summary', { headers: { 'Accept': 'application/json' } });
+        if (resp.status === 404) {
+          setError('Conversation ' + id + ' introuvable.');
+          return;
+        }
+        if (!resp.ok) {
+          setError('Erreur HTTP ' + resp.status);
+          return;
+        }
+        const data = await resp.json();
+        renderSummary(data);
+      } catch (err) {
+        setError('Échec du chargement : ' + (err.message || err));
+      }
+    }
+
+    // Click on a row → load its summary. Rebind after each refresh by
+    // using event delegation on <tbody> (rows are rebuilt by the refresh
+    // script, so per-row listeners would leak).
+    document.querySelector('table tbody').addEventListener('click', (ev) => {
+      const tr = ev.target.closest('tr[data-id]');
+      if (!tr) return;
+      loadSummary(tr.getAttribute('data-id'));
+    });
+
+    closeBtn.addEventListener('click', closeDrawer);
+    overlay.addEventListener('click', closeDrawer);
+    document.addEventListener('keydown', (ev) => {
+      if (ev.key === 'Escape') closeDrawer();
+    });
+  })();
+"""
+
 
 def _fmt_ts(ts: float | None) -> str:
     """Format a Unix timestamp as YYYY-MM-DD HH:MM."""
@@ -170,7 +300,7 @@ def _row_html(c: dict[str, Any]) -> str:
     created_ts = c.get("created_at") or 0
     updated_ts = c.get("updated_at") or 0
     return (
-        f"<tr>\n"
+        f"<tr data-id=\"{c['id']}\">\n"
         f"      <td>{c['id']}</td>\n"
         f"      <td class=\"title\">{title}</td>\n"
         f"      <td>{project}</td>\n"
@@ -222,6 +352,18 @@ def render_overview_html(
             '  <div id="error-banner"></div>\n'
         )
 
+    # Side drawer (phase 2) — only in serve mode. The drawer markup is
+    # static; its content is populated by the drawer script on row click.
+    drawer = ""
+    if with_refresh_button:
+        drawer = (
+            '<div id="drawer-overlay"></div>\n'
+            '<aside id="drawer" aria-hidden="true">\n'
+            '  <button id="drawer-close" aria-label="Fermer">×</button>\n'
+            '  <div id="drawer-content"></div>\n'
+            '</aside>\n'
+        )
+
     fragment = f"""<h1>Conversations Overview</h1>
 <div class="meta">Generated {generated_at} — {n_convs} conversations</div>
 {toolbar}<div class="summary">
@@ -239,9 +381,10 @@ def render_overview_html(
 {rows_html}
 </tbody>
 </table>
-<script>
+{drawer}<script>
 {_SORT_SCRIPT}
 {_REFRESH_SCRIPT if with_refresh_button else ''}
+{_DRAWER_SCRIPT if with_refresh_button else ''}
 </script>"""
     return fragment
 
