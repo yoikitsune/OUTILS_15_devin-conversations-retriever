@@ -185,7 +185,7 @@ drawer) affichant la vue summary de la conversation (métadonnées + dernier
 checkpoint).
 
 **Taches** :
-- [ ] 2.1 Ajouter méthode `Indexer.get_conversation_summary(db_id: int) ->
+- [x] 2.1 Ajouter méthode `Indexer.get_conversation_summary(db_id: int) ->
   dict | None` : renvoie `{"conversation": {métadonnées}, "last_checkpoint":
   {user_intent, session_summary, code_change_summary, memory_summary,
   edited_files (list[str]), conversation_title} | None}`. Dernier checkpoint
@@ -195,22 +195,22 @@ checkpoint).
   f.strip()]`). Pas de sync (lecture seule, rapide). Cette méthode est une
   primitive partagée : le futur `dcr export --mode summary` (ADR-0009 pending)
   pourra la réutiliser — non implémenté dans ce chantier (scope limité).
-- [ ] 2.2 Endpoint `GET /api/conversation/<int:db_id>/summary` dans `serve.py` :
+- [x] 2.2 Endpoint `GET /api/conversation/<int:db_id>/summary` dans `serve.py` :
   routing via `re.fullmatch(r'/api/conversation/(\d+)/summary', path)`. 400 si
   id non entier, 404 si `get_conversation_summary` retourne `None`, sinon JSON.
-- [ ] 2.3 UI panneau latéral dans la page HTML : drawer fixe à droite
+- [x] 2.3 UI panneau latéral dans la page HTML : drawer fixe à droite
   (width ~480px), slide-in au clic sur une ligne, bouton fermer (×). Render
   HTML du summary : titre, métadonnées (projet, branche, modèle, dates,
   counts), dernier checkpoint (user_intent, session_summary, code_change,
   memory, edited_files en liste `<ul>`). Échappement HTML systématique
   (`html.escape`). Ajouter attribut `data-id="<db_id>"` sur chaque `<tr>` pour
   le clic JS.
-- [ ] 2.4 JS : clic sur `<tr>` → lit `data-id` →
+- [x] 2.4 JS : clic sur `<tr>` → lit `data-id` →
   `fetch('/api/conversation/<id>/summary')` → render dans le panneau.
   Indicateur de chargement pendant le fetch. Échap ou clic sur overlay ferme
   le panneau. Clic sur une autre ligne remplace le contenu (pas de
   fermeture/ouverture).
-- [ ] 2.5 Tests `tests/test_serve.py` : endpoint summary renvoie JSON valide
+- [x] 2.5 Tests `tests/test_serve.py` : endpoint summary renvoie JSON valide
   (structure `{"conversation": ..., "last_checkpoint": ...}`), 400 sur id
   non-entier, 404 sur id inexistant, `edited_files` bien une liste. Tests
   `tests/test_indexer.py` : `get_conversation_summary` (id existant, id
@@ -218,10 +218,10 @@ checkpoint).
   tie-break `checkpoint_index`).
 
 **Verification** :
-- [auto] `.venv/bin/pytest tests/test_serve.py tests/test_indexer.py -v`
+- [auto] ✅ `.venv/bin/pytest tests/test_serve.py tests/test_indexer.py -v` (62 passed)
 - [manual] Lancer `dcr serve --open`, cliquer une ligne, vérifier que le
   panneau s'ouvre avec métadonnées + dernier checkpoint, Échap ferme le
-  panneau (navigateur)
+  panneau (navigateur) — validé Playwright + utilisateur 2026-08-19
 
 #### Métadonnées
 
