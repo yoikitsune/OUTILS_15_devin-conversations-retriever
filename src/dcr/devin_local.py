@@ -32,7 +32,9 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import sqlite3
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -40,7 +42,11 @@ from dcr.parser import CheckpointInfo, StepInfo, TrajectoryInfo
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_DEVIN_LOCAL_DB = Path.home() / ".local" / "share" / "devin" / "cli" / "sessions.db"
+if sys.platform == "win32":
+    # Devin Desktop stores sessions.db under %APPDATA%\devin\cli\ on Windows.
+    DEFAULT_DEVIN_LOCAL_DB = Path(os.environ.get("APPDATA", Path.home())) / "devin" / "cli" / "sessions.db"
+else:
+    DEFAULT_DEVIN_LOCAL_DB = Path.home() / ".local" / "share" / "devin" / "cli" / "sessions.db"
 
 # Known Devin Local schema version (refinery). Higher versions are tolerated
 # (additive migrations) with a warning — see ADR-0005 D4.

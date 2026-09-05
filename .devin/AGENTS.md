@@ -25,18 +25,21 @@
 ## Development Commands
 
 ```bash
-# Setup
+# Setup (Linux/macOS)
 python3 -m venv .venv
 .venv/bin/pip install -e ".[dev]"
 
-# Test
-.venv/bin/pytest tests/ -v
+# Setup (Windows)
+python -m venv .venv
+.venv\Scripts\pip install -e ".[dev]"
 
-# Run MCP server
-.venv/bin/devin-conversations-retriever
+# Test
+.venv/bin/pytest tests/ -v          # Linux/macOS
+.venv\Scripts\pytest tests/ -v      # Windows
 
 # CLI
-.venv/bin/dcr sync
+.venv/bin/dcr sync                  # Linux/macOS
+.venv\Scripts\dcr sync              # Windows
 .venv/bin/dcr search "query"
 .venv/bin/dcr list [-p <project>]
 .venv/bin/dcr show <id_or_uuid>

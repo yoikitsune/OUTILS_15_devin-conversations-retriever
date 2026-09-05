@@ -4,15 +4,30 @@ Decrypt, index, and permanently archive your local Windsurf Cascade conversation
 
 ## Why?
 
-Windsurf stores conversation histories as AES-256-GCM encrypted protobuf files in `~/.codeium/windsurf/cascade/`. The built-in `trajectory_search` is limited to 50 chunks per query and can't search across conversations. DCR solves this by:
+DCR supports two conversation sources:
 
-- **Decrypting** all `.pb` files using the known AES key
-- **Parsing** the protobuf wire format without compiled schemas
+- **Windsurf Cascade** — AES-256-GCM encrypted protobuf `.pb` files in
+  `~/.codeium/windsurf/cascade/` (Linux/macOS) or
+  `%USERPROFILE%\.codeium\windsurf\cascade\` (Windows). The built-in
+  `trajectory_search` is limited to 50 chunks per query and can't search
+  across conversations.
+- **Devin Local** — plaintext SQLite `sessions.db` in
+  `~/.local/share/devin/cli/sessions.db` (Linux/macOS) or
+  `%APPDATA%\devin\cli\sessions.db` (Windows). No built-in cross-session
+  search exists.
+
+DCR solves this by:
+
+- **Decrypting** all `.pb` files using the known AES key (Cascade)
+- **Reading** `sessions.db` in read-only mode (Devin Local)
+- **Parsing** the protobuf wire format without compiled schemas (Cascade)
 - **Indexing** conversations in a permanent SQLite archive with FTS5 full-text search
-- **Archiving** conversations whose `.pb` file is later removed — they are never deleted from the database
+- **Archiving** conversations whose source file/row is later removed — they are never deleted from the database
 - **Searching** across all conversations (active and archived) with BM25 ranking and filters
 
 ## Quick Start
+
+### Linux / macOS
 
 ```bash
 # Install
@@ -20,7 +35,10 @@ git clone <repo-url> && cd devin-conversations-retriever
 python3 -m venv .venv
 .venv/bin/pip install -e ".[dev]"
 
-# Sync database with your Cascade conversations
+# (optional) expose dcr globally + install the @conversation skill
+./scripts/install-skills.sh
+
+# Sync database with your conversations
 .venv/bin/dcr sync
 
 # Search
@@ -41,6 +59,41 @@ python3 -m venv .venv
 # Check database status
 .venv/bin/dcr status
 ```
+
+### Windows
+
+```powershell
+# 1. Install Python 3.10+ (if not already present)
+winget install Python.Python.3.12
+
+# 2. Clone and install
+git clone <repo-url> && cd devin-conversations-retriever
+python -m venv .venv
+.venv\Scripts\pip install -e ".[dev]"
+
+# 3. (optional) expose dcr globally + install the @conversation skill
+powershell -ExecutionPolicy Bypass -File .\scripts\install-skills.ps1
+#   → creates %APPDATA%\devin\skills\dcr-conversation (junction)
+#   → creates %USERPROFILE%\.local\bin\dcr.cmd (wrapper to the venv binary)
+#   → you may need to open a new terminal for the PATH change to take effect
+
+# 4. Sync + use (same commands as Linux, just .venv\Scripts\ instead of .venv/bin/)
+.venv\Scripts\dcr sync
+.venv\Scripts\dcr status
+.venv\Scripts\dcr search "protobuf parsing"
+.venv\Scripts\dcr list -l 10
+.venv\Scripts\dcr serve --open
+```
+
+> **Windows notes:**
+> - Avoid the Microsoft Store Python stub (`WindowsApps\python.exe`) — use the
+>   official python.org build (via `winget` or downloaded directly).
+> - If `install-skills.ps1` fails with an execution policy error, run it with
+>   `powershell -ExecutionPolicy Bypass -File .\scripts\install-skills.ps1`.
+> - The database is stored at `%LOCALAPPDATA%\dcr\dcr.db` on Windows
+>   (vs `~/.local/share/dcr/dcr.db` on Linux/macOS).
+> - Devin Local `sessions.db` is expected at `%APPDATA%\devin\cli\sessions.db`
+>   on Windows (vs `~/.local/share/devin/cli/sessions.db` on Linux/macOS).
 
 ## CLI Reference
 
@@ -123,16 +176,20 @@ Each conversation is indexed with:
 **Tables**: `conversations`, `rounds`, `steps`, `checkpoints`
 **FTS5**: `rounds_fts` (prompt), `steps_fts` (content_text), `checkpoints_fts` (user_intent, session_summary, ...)
 **Triggers**: 9 auto-sync triggers (insert/delete/update per FTS5 table)
-**Location**: `~/.local/share/dcr/dcr.db`
+**Location**: `~/.local/share/dcr/dcr.db` (Linux/macOS) · `%LOCALAPPDATA%\dcr\dcr.db` (Windows)
 
 ## Development
 
 ```bash
-# Run tests
+# Run tests (Linux/macOS)
 .venv/bin/pytest tests/ -v
 
+# Run tests (Windows)
+.venv\Scripts\pytest tests/ -v
+
 # Run specific module tests
-.venv/bin/pytest tests/test_search.py -v
+.venv/bin/pytest tests/test_search.py -v        # Linux/macOS
+.venv\Scripts\pytest tests/test_search.py -v    # Windows
 ```
 
 ## Tech Stack

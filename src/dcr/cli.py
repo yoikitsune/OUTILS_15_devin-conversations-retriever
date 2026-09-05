@@ -1029,6 +1029,13 @@ def build_parser() -> argparse.ArgumentParser:
 
 def main(argv: Sequence[str] | None = None) -> int:
     """CLI entry point."""
+    # Force UTF-8 on stdout/stderr — Windows console defaults to cp1252 which
+    # can't encode characters like ✓, ⚠, — used throughout the CLI output.
+    if sys.platform == "win32":
+        for stream in (sys.stdout, sys.stderr):
+            if hasattr(stream, "reconfigure"):
+                stream.reconfigure(encoding="utf-8")
+
     parser = build_parser()
     args = parser.parse_args(argv)
 

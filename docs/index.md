@@ -1,6 +1,6 @@
 # docs/index.md — Source-of-Truth Router
 
-> Last updated: 2026-08-19 (chantier `dcr-serve` — serveur HTTP local + panneau latéral, ADR-0010)
+> Last updated: 2026-09-05 (support Windows — chemins plateforme-aware, encodage UTF-8, validation `install-skills.ps1`)
 
 ## Project
 
@@ -51,6 +51,7 @@ Windsurf/Devin Desktop stores conversation histories locally. Cascade uses encry
 | [ADR-0008](decisions/0008-migrate-xdg-skill-paths.md) | Migration to XDG-convention skill paths | Accepted |
 | [ADR-0009](decisions/0009-export-modes.md) | Export modes based on usage audit | Accepted (implementation pending) |
 | [ADR-0010](decisions/0010-local-http-server.md) | Local HTTP server for interactive overview (`dcr serve`) | Accepted (implemented 2026-08-19) |
+| [ADR-0011](decisions/0011-windows-support.md) | Windows support — platform-aware paths + UTF-8 encoding | Accepted (implemented 2026-09-05) |
 
 ## Verification
 
@@ -80,3 +81,7 @@ python scripts/check_devin_schema.py --json  # JSON for CI
 .venv/bin/dcr serve --port 9000 --open   # Custom port + open browser
 .venv/bin/dcr serve --no-sync             # Skip initial sync (click Refresh to sync later)
 ```
+
+> **Windows**: replace `.venv/bin/` with `.venv\Scripts\` (e.g. `.venv\Scripts\dcr sync`).
+> DB location: `%LOCALAPPDATA%\dcr\dcr.db` (Windows) vs `~/.local/share/dcr/dcr.db` (Linux/macOS).
+> Devin Local `sessions.db`: `%APPDATA%\devin\cli\sessions.db` (Windows) vs `~/.local/share/devin/cli/sessions.db` (Linux/macOS).

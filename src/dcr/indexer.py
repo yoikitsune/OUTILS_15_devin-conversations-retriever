@@ -8,14 +8,20 @@ See docs/architecture.md for schema design.
 
 from __future__ import annotations
 
+import os
 import sqlite3
+import sys
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
 from dcr.parser import TrajectoryInfo
 
-DEFAULT_DB_PATH = Path.home() / ".local" / "share" / "dcr" / "dcr.db"
+if sys.platform == "win32":
+    # Windows: use %LOCALAPPDATA%\dcr\ (conventional local app data location).
+    DEFAULT_DB_PATH = Path(os.environ.get("LOCALAPPDATA", Path.home())) / "dcr" / "dcr.db"
+else:
+    DEFAULT_DB_PATH = Path.home() / ".local" / "share" / "dcr" / "dcr.db"
 DEFAULT_CASCADE_DIR = Path.home() / ".codeium" / "windsurf" / "cascade"
 
 SCHEMA_SQL = """

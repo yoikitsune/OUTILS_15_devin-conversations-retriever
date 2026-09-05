@@ -5,13 +5,20 @@
 ## Quick Start
 
 ```bash
-# Setup
+# Setup (Linux/macOS)
 python3 -m venv .venv
 .venv/bin/pip install -e ".[dev]"
 
+# Setup (Windows)
+python -m venv .venv
+.venv\Scripts\pip install -e ".[dev]"
+
 # Decrypt + index all conversations
-.venv/bin/dcr sync
-.venv/bin/dcr status
+.venv/bin/dcr sync        # Linux/macOS
+.venv\Scripts\dcr sync    # Windows
+
+.venv/bin/dcr status      # Linux/macOS
+.venv\Scripts\dcr status  # Windows
 ```
 
 ## Tech Stack
@@ -48,6 +55,10 @@ python3 -m venv .venv
 │       ├── html_render.py # Shared HTML rendering (dcr html + dcr serve) — ADR-0010
 │       ├── serve.py       # Local HTTP server (dcr serve) — ADR-0010
 │       └── models.py      # Pydantic models
+├── scripts/
+│   ├── install-skills.sh  # Skill install (Linux/macOS, symlinks)
+│   ├── install-skills.ps1 # Skill install (Windows, junctions)
+│   └── check_devin_schema.py  # Devin Local schema compatibility checker
 ├── tests/
 │   ├── test_decrypt.py
 │   ├── test_parser.py
