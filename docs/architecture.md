@@ -1,6 +1,6 @@
 # Architecture — Devin Conversations Retriever
 
-> Last updated: 2026-09-05 (support Windows — chemins plateforme-aware, encodage UTF-8, 267 tests)
+> Last updated: 2026-09-05 (pack/unpack + backup/restore — ADR-0012 + ADR-0013, 292 tests)
 
 ## Overview
 
@@ -52,7 +52,8 @@
          ▼
   ┌─────────────┐
   │  cli.py      │  Command-line interface
-  │              │  sync, search, list, show, export, status, html, serve
+  │              │  sync, search, list, show, export, status, html, serve,
+  │              │  pack, unpack, backup, restore
   └──────┬──────┘
          │
          ▼
@@ -64,6 +65,10 @@
   │  + refresh JS    │    │  127.0.0.1 only   │
   │  + drawer JS     │    │  (ADR-0010)       │
   └─────────────────┘    └──────────────────┘
+  ┌─────────────────┐
+  │  pack.py         │  Pack/unpack transfer (ADR-0012)
+  │  + backup/restore│  Backup/restore (ADR-0013)
+  └─────────────────┘
 ```
 
 > **Key principle**: The SQLite database is a **permanent archive**. Once a conversation
@@ -172,6 +177,10 @@
   - `dcr status` — Database statistics (per-source breakdown: cascade vs devin_local, tool_call_count)
   - `dcr html` — Generate sortable HTML overview (`-o/--output`), date columns use `data-sort` attribute with Unix timestamp for correct numeric sorting. Uses `html_render.render_overview_html` (shared with `dcr serve`).
   - `dcr serve` — Launch a local HTTP server (stdlib `http.server`) for interactive overview. `--port` (default 8765), `--host` (default 127.0.0.1, non-loopback refused without `--allow-network`), `--no-sync`, `--open`. See `serve.py` and ADR-0010.
+  - `dcr pack [<ids...>]` — Pack devin_local conversations into a compressed `.dcrpack` bundle (SQLite + gzip). Filters: `-o/--output`, `-p/--project`, `--date-from/--date-to`, `--no-sync`. Default: all devin_local conversations. See `pack.py` and ADR-0012.
+  - `dcr unpack <bundle>` — Import conversations from a `.dcrpack` bundle. `--dry-run` previews without writing. Update-on-conflict (idempotent via `cascade_id`). Imported conversations marked `imported=1` (exempt from sync archival). See `pack.py` and ADR-0012.
+  - `dcr backup [-o file]` — Create a consistent backup via `sqlite3.Connection.backup()` (WAL-safe online backup API). Default filename: `dcr.db.YYYYMMDD-HHMMSS`. See `pack.py` and ADR-0013.
+  - `dcr restore <backup>` — Restore from a backup file. Safety check refuses if current DB has more conversations than the backup (use `--force` to override). Cleans up WAL/SHM sidecars. See `pack.py` and ADR-0013.
 - **Auto-sync**: Enabled by default for `search`, `list`, `html`, `serve` (disable with `--no-sync` for `serve`)
 - **Global option**: `--db <path>` to override database location
 
@@ -201,8 +210,22 @@
 ### `server.py` — MCP Server (Rejected)
 
 - **Status**: Rejected — see [ADR-0004](decisions/0004-cli-over-mcp.md)
-- **Rationale**: MCP server imposes permanent token cost (~3-5K tokens/turn) for tools used occasionally. CLI (`dcr`) already complete with 7 subcommands and 220 tests. 0/9 decision criteria favor MCP for this use case.
+- **Rationale**: MCP server imposes permanent token cost (~3-5K tokens/turn) for tools used occasionally. CLI (`dcr`) already complete with 12 subcommands and 292 tests. 0/9 decision criteria favor MCP for this use case.
 - **Integration path**: DCR integrates with Cascade via CLI calls (`run_command`) and optionally via a dedicated skill. No MCP configuration needed.
+
+### `pack.py` — Pack/Unpack Transfer + Backup/Restore (ADR-0012 + ADR-0013)
+
+- **Status**: Completed (2026-09-05)
+- **Purpose**: Two distinct features in one module:
+  1. **Pack/unpack** (ADR-0012) — Transfer `devin_local` conversations between DCR databases via a compressed SQLite bundle (`.dcrpack`).
+  2. **Backup/restore** (ADR-0013) — Safeguard the DCR database with consistent backups (WAL-safe) and restore with safety checks.
+- **Pack format**: SQLite database (no FTS5/triggers — target DB rebuilds via its own triggers) + gzip compression. `_meta` table with `format_version`. `BUNDLE_FORMAT_VERSION = 1`.
+- **Pack selection**: By conversation ID/UUID, `--project` filter, `--date-from`/`--date-to` filters, or all `devin_local` by default. Cascade conversations are excluded (re-derivable from `.pb` files).
+- **Unpack behavior**: Insert or update by `cascade_id` (idempotent). On update: preserve target conversation row ID, delete/reinsert children (steps, rounds, checkpoints, tool_calls). Step ID remapping: old step ID → new step ID, applied to `tool_calls.step_id` and `tool_calls.result_step_id`. Imported conversations marked `imported=1`.
+- **Imported flag**: `conversations.imported INTEGER DEFAULT 0`. Set to `1` by `unpack_bundle()`. `_sync_devin_local()` excludes `imported=1` from stale-session archival (imported conversations don't exist in the target machine's `sessions.db`).
+- **Backup**: `sqlite3.Connection.backup()` — the SQLite online backup API. Produces a consistent copy even in WAL mode (handles WAL checkpoint automatically). Default filename: `dcr.db.YYYYMMDD-HHMMSS`.
+- **Restore**: Validates backup (readable SQLite + DCR tables), safety check (refuses if current DB has more conversations), overwrites DB file + cleans WAL/SHM sidecars. `--force` overrides safety check.
+- **Tests**: 23 (14 pack/unpack + 9 backup/restore) in `tests/test_pack.py`.
 
 ## Data Flow
 
@@ -214,6 +237,10 @@
 4. **On `dcr html`**: Auto-sync → generate sortable HTML table of all conversations (via `html_render.render_overview_page`)
 5. **On `dcr export`**: Fetch conversation from SQLite → output structured markdown with rounds, steps (full content text), and checkpoints to stdout or file
 6. **On `dcr serve`**: Launch local HTTP server (127.0.0.1). `GET /` sync + re-render la page à chaque hit (un reload navigateur déclenche un sync complet). Bouton Refresh → `GET /api/conversations` (sync + JSON) → re-render `<tbody>` sans reload. Clic ligne → `GET /api/conversation/<id>/summary` (read-only, `Indexer.get_conversation_summary`) → drawer latéral. `threading.Lock` anti-double-sync sous `ThreadingHTTPServer`.
+7. **On `dcr pack`**: Select devin_local conversations (by ID/UUID, project, date filters, or all) → copy conversation + rounds + steps + checkpoints + tool_calls into a temporary SQLite bundle (no FTS5/triggers) → gzip compress → write to file or stdout.
+8. **On `dcr unpack`**: Decompress bundle → read `_meta.format_version` (reject if newer than supported) → for each conversation: insert or update by `cascade_id` (idempotent), remap step IDs, mark `imported=1`. FTS5 rebuilt via existing triggers. `--dry-run` lists without writing.
+9. **On `dcr backup`**: `sqlite3.Connection.backup()` copies the DB consistently (WAL-safe) to a timestamped file.
+10. **On `dcr restore`**: Validate backup → safety check (current DB vs backup conversation count) → close current connection → overwrite DB file + clean WAL/SHM.
 
 ## Dependencies
 

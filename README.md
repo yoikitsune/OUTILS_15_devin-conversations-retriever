@@ -1,6 +1,6 @@
 # Devin Conversations Retriever (DCR)
 
-Decrypt, index, and permanently archive your local Windsurf Cascade conversation histories.
+Decrypt, index, and permanently archive your local Windsurf Cascade and Devin Local conversation histories.
 
 ## Why?
 
@@ -24,6 +24,8 @@ DCR solves this by:
 - **Indexing** conversations in a permanent SQLite archive with FTS5 full-text search
 - **Archiving** conversations whose source file/row is later removed — they are never deleted from the database
 - **Searching** across all conversations (active and archived) with BM25 ranking and filters
+- **Transferring** conversations between DCR databases via compressed SQLite bundles (`dcr pack` / `dcr unpack`)
+- **Backing up** and restoring the database safely (`dcr backup` / `dcr restore`)
 
 ## Quick Start
 
@@ -58,6 +60,20 @@ python3 -m venv .venv
 
 # Check database status
 .venv/bin/dcr status
+
+# Pack conversations for transfer to another machine
+.venv/bin/dcr pack -o archive.dcrpack              # all devin_local conversations
+.venv/bin/dcr pack 42 -o one.dcrpack               # single conversation by ID
+.venv/bin/dcr pack --project /path -o proj.dcrpack # by project filter
+
+# Import conversations from a bundle
+.venv/bin/dcr unpack archive.dcrpack
+.venv/bin/dcr unpack archive.dcrpack --dry-run     # preview without writing
+
+# Backup and restore the database
+.venv/bin/dcr backup                                # timestamped backup
+.venv/bin/dcr restore backup.db                     # restore (safety check)
+.venv/bin/dcr restore backup.db --force             # restore (override safety check)
 ```
 
 ### Windows
@@ -83,6 +99,12 @@ powershell -ExecutionPolicy Bypass -File .\scripts\install-skills.ps1
 .venv\Scripts\dcr search "protobuf parsing"
 .venv\Scripts\dcr list -l 10
 .venv\Scripts\dcr serve --open
+
+# Pack / unpack / backup / restore (same as Linux, just .venv\Scripts\)
+.venv\Scripts\dcr pack -o archive.dcrpack
+.venv\Scripts\dcr unpack archive.dcrpack
+.venv\Scripts\dcr backup
+.venv\Scripts\dcr restore backup.db
 ```
 
 > **Windows notes:**
@@ -101,7 +123,7 @@ powershell -ExecutionPolicy Bypass -File .\scripts\install-skills.ps1
 dcr [--db DB_PATH] <command> [options]
 
 Commands:
-  sync       Sync database with cascade .pb files (archives stale, never deletes)
+  sync       Sync database with cascade .pb files + devin_local sessions.db (archives stale, never deletes)
   search     Full-text search conversations
   list       List indexed conversations
   show       Show a specific conversation (supports ID prefix)
@@ -109,12 +131,38 @@ Commands:
   status     Show database statistics
   html       Generate sortable HTML overview (static)
   serve      Launch local HTTP server (interactive overview + refresh + side drawer)
+  pack       Pack devin_local conversations into a compressed .dcrpack bundle for transfer
+  unpack     Import conversations from a .dcrpack bundle into this database
+  backup     Create a consistent backup of the DCR database (WAL-safe)
+  restore    Restore the DCR database from a backup file
 
 Search options:
   -l, --limit N        Max results (default: 20)
   -p, --project PATH   Filter by project path
-  -s, --source TABLE   Restrict to rounds|steps|checkpoints
+  -s, --source TABLE   Restrict to rounds|steps|checkpoints|tool_calls
+  --source-type TYPE   Filter by source type (cascade|devin_local)
+  --date-from DATE     Filter conversations created after DATE
+  --date-to DATE       Filter conversations created before DATE
   --no-sync            Skip auto-sync before search
+
+Pack options:
+  <ids...>             Optional conversation IDs/UUIDs (default: all devin_local)
+  -o, --output FILE    Output path (default: stdout)
+  -p, --project PATH   Filter by project path
+  --date-from DATE     Pack conversations created after DATE
+  --date-to DATE       Pack conversations created before DATE
+  --no-sync            Skip auto-sync before packing
+
+Unpack options:
+  <bundle>             Path to .dcrpack bundle file
+  --dry-run            List conversations that would be imported without writing
+
+Backup options:
+  -o, --output FILE    Output path (default: dcr.db.YYYYMMDD-HHMMSS next to DB)
+
+Restore options:
+  <backup>             Path to backup database file
+  --force              Override safety check (restore even if current DB has more conversations)
 
 Serve options:
   --port N             Port (default: 8765)
@@ -155,21 +203,30 @@ Each conversation is indexed with:
                                               html_render.py (shared render)
                                               serve.py (local HTTP server)
                                               ADR-0010 — interactive overview
+
+sessions.db → devin_local.py → indexer.py (same unified schema)
+              SQLite reader     source_type='devin_local'
+
+                                              pack.py (transfer + backup/restore)
+                                              ADR-0012 + ADR-0013
 ```
 
 > **The SQLite database is a permanent archive.** Once a conversation is indexed,
-> it is never deleted — even if the source `.pb` file is removed by Windsurf.
+> it is never deleted — even if the source `.pb` file is removed by Windsurf or
+> the session is removed from `sessions.db`.
 
 | Module | Purpose | Tests |
 |---|---|---|
 | `decrypt.py` | AES-256-GCM decryption | 10 |
 | `parser.py` | Protobuf wire-format parsing | 23 |
+| `devin_local.py` | Devin Local SQLite reader (sessions.db → TrajectoryInfo) | 32 |
 | `indexer.py` | SQLite + FTS5 indexing + sync + archival | 44 |
 | `search.py` | FTS5 search with filters + auto-sync | 26 |
-| `cli.py` | CLI with 8 subcommands | 58 |
+| `cli.py` | CLI with 12 subcommands | 58 |
 | `html_render.py` | Shared HTML rendering (dcr html + dcr serve) | — |
 | `serve.py` | Local HTTP server (dcr serve) — refresh + side drawer | 19 |
-| **Total** | | **267** |
+| `pack.py` | Pack/unpack transfer + backup/restore (ADR-0012 + ADR-0013) | 23 |
+| **Total** | | **292** |
 
 ## Database Schema
 
@@ -200,7 +257,8 @@ Each conversation is indexed with:
 - **Search**: SQLite + FTS5 (BM25 ranking)
 - **CLI**: `argparse`
 - **HTTP server**: stdlib `http.server` (interactive overview — ADR-0010, no new dependency)
-- **Testing**: `pytest` (267 tests)
+- **Backup**: `sqlite3.Connection.backup()` (online backup API — ADR-0013, WAL-safe)
+- **Testing**: `pytest` (292 tests)
 
 ## Sources
 
@@ -215,12 +273,14 @@ Each conversation is indexed with:
 ├── src/dcr/
 │   ├── decrypt.py       # AES-256-GCM decryption
 │   ├── parser.py        # Protobuf wire-format parser
+│   ├── devin_local.py   # Devin Local SQLite reader (sessions.db → TrajectoryInfo)
 │   ├── indexer.py       # SQLite + FTS5 indexer with sync()
 │   ├── search.py        # FTS5 search engine
-│   ├── cli.py           # CLI interface (dcr) — 8 subcommands
+│   ├── cli.py           # CLI interface (dcr) — 12 subcommands
 │   ├── html_render.py   # Shared HTML rendering (dcr html + dcr serve)
-│   └── serve.py         # Local HTTP server (dcr serve) — ADR-0010
-├── tests/            # 267 tests
+│   ├── serve.py         # Local HTTP server (dcr serve) — ADR-0010
+│   └── pack.py          # Pack/unpack transfer + backup/restore — ADR-0012 + ADR-0013
+├── tests/            # 292 tests
 ├── docs/             # Architecture, ADRs, index
 ├── progress.md       # Living status board
 └── pyproject.toml    # Dependencies + entry points
