@@ -50,7 +50,10 @@ CREATE TABLE IF NOT EXISTS conversations (
     source_type TEXT DEFAULT 'cascade',
     agent_mode TEXT,
     credit_cost REAL,
-    acu_cost REAL
+    acu_cost REAL,
+    -- ADR-0012: conversations imported via `dcr unpack` are exempt from
+    -- sync archival (they have no row in the local sessions.db).
+    imported INTEGER DEFAULT 0
 );
 
 CREATE TABLE IF NOT EXISTS rounds (
@@ -236,6 +239,9 @@ MIGRATION_SQL = [
     "CREATE INDEX IF NOT EXISTS idx_conversations_source_type ON conversations(source_type)",
     "CREATE INDEX IF NOT EXISTS idx_steps_node_id ON steps(node_id)",
     "CREATE INDEX IF NOT EXISTS idx_steps_on_main_chain ON steps(on_main_chain)",
+    # ADR-0012: imported flag for conversations transferred via dcr unpack.
+    "ALTER TABLE conversations ADD COLUMN imported INTEGER DEFAULT 0",
+    "CREATE INDEX IF NOT EXISTS idx_conversations_imported ON conversations(imported)",
 ]
 
 
@@ -771,9 +777,12 @@ class Indexer:
         errors: list[str] = []
 
         # Map indexed Devin Local session id → updated_at for incremental check.
+        # ADR-0012: imported conversations (imported=1) are excluded from the
+        # incremental map — they have no row in sessions.db and must not be
+        # re-synced or archived.
         cur = self.conn.execute(
             "SELECT cascade_id, updated_at FROM conversations "
-            "WHERE source_type = 'devin_local'"
+            "WHERE source_type = 'devin_local' AND imported = 0"
         )
         indexed: dict[str, float] = {row[0]: row[1] for row in cur.fetchall()}
 
@@ -1018,7 +1027,8 @@ class Indexer:
                       created_at, updated_at, step_count, round_count,
                       checkpoint_count, pb_mtime, indexed_at,
                       archived, archived_at,
-                      source_type, agent_mode, credit_cost, acu_cost
+                      source_type, agent_mode, credit_cost, acu_cost,
+                      imported
                FROM conversations WHERE id = ?""",
             (db_id,),
         )
@@ -1065,7 +1075,8 @@ class Indexer:
                       created_at, updated_at, step_count, round_count,
                       checkpoint_count, pb_mtime, indexed_at,
                       archived, archived_at,
-                      source_type, agent_mode, credit_cost, acu_cost
+                      source_type, agent_mode, credit_cost, acu_cost,
+                      imported
                FROM conversations WHERE id = ?""",
             (conv_id,),
         )

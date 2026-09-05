@@ -60,9 +60,10 @@ python -m venv .venv
 - `src/dcr/devin_local.py` — Devin Local SQLite reader (sessions.db → TrajectoryInfo, full-tree, on_main_chain)
 - `src/dcr/indexer.py` — SQLite + FTS5 indexer with sync() (both Cascade + Devin Local) and archival (stale conversations are archived, never deleted)
 - `src/dcr/search.py` — FTS5 search engine with filters and auto-sync
-- `src/dcr/cli.py` — CLI interface with 8 subcommands (sync, search, list, show, export, status, html, serve)
+- `src/dcr/cli.py` — CLI interface with 12 subcommands (sync, search, list, show, export, status, html, serve, pack, unpack, backup, restore)
 - `src/dcr/html_render.py` — Shared HTML rendering for `dcr html` (static) + `dcr serve` (interactive) — ADR-0010
 - `src/dcr/serve.py` — Local HTTP server (`dcr serve`) for interactive overview + refresh + side drawer — ADR-0010
+- `src/dcr/pack.py` — Pack/unpack conversations for transfer between DCR databases (compressed SQLite bundle) + backup/restore — ADR-0012 + ADR-0013
 - `artifacts/` — gitignored, contains decrypted data
 
 ## Conventions

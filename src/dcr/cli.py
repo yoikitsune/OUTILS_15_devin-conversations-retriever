@@ -918,6 +918,125 @@ def cmd_serve(args: argparse.Namespace) -> int:
 # --- Main ---
 
 
+def cmd_pack(args: argparse.Namespace) -> int:
+    """Pack devin_local conversations into a compressed SQLite bundle (ADR-0012)."""
+    import sys as _sys
+
+    from dcr.pack import pack_conversations
+
+    idx = Indexer(db_path=args.db_path)
+    idx.init_schema()
+    if not args.no_sync:
+        idx.sync()
+
+    cascade_ids = args.cascade_ids if args.cascade_ids else None
+    bundle = pack_conversations(
+        idx,
+        cascade_ids=cascade_ids,
+        project=args.project,
+        date_from=args.date_from,
+        date_to=args.date_to,
+    )
+    idx.close()
+
+    # Count conversations in the bundle (decompress header is overkill —
+    # pack_conversations already counted, but we don't return it. Quick parse.)
+    import gzip as _gzip
+    import sqlite3 as _sqlite3
+    import tempfile as _tempfile
+    with _tempfile.NamedTemporaryFile(suffix=".db", delete=False) as tmp:
+        tmp.write(_gzip.decompress(bundle))
+        tmp_path = Path(tmp.name)
+    try:
+        _conn = _sqlite3.connect(str(tmp_path))
+        count = _conn.execute("SELECT value FROM _meta WHERE key = 'conversation_count'").fetchone()[0]
+        _conn.close()
+    finally:
+        tmp_path.unlink(missing_ok=True)
+
+    if args.output:
+        out_path = Path(args.output)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_bytes(bundle)
+        print(f"Packed {count} conversation(s) to {out_path}")
+    else:
+        # Write binary to stdout
+        _sys.stdout.buffer.write(bundle)
+        _sys.stdout.buffer.flush()
+
+    return 0
+
+
+def cmd_unpack(args: argparse.Namespace) -> int:
+    """Import conversations from a compressed SQLite bundle (ADR-0012)."""
+    from dcr.pack import unpack_bundle
+
+    bundle_path = Path(args.bundle)
+    if not bundle_path.exists():
+        print(f"Bundle file not found: {bundle_path}")
+        return 1
+
+    bundle = bundle_path.read_bytes()
+
+    idx = Indexer(db_path=args.db_path)
+    idx.init_schema()
+
+    result = unpack_bundle(idx, bundle, dry_run=args.dry_run)
+    idx.close()
+
+    if args.dry_run:
+        print(f"Dry run — {len(result['conversations'])} conversation(s) would be imported:")
+        for c in result["conversations"]:
+            action = "+" if c["action"] == "new" else "~"
+            title = _truncate(c["title"] or c["cascade_id"], 60)
+            print(f"  {action} {c['cascade_id']}  {title}")
+        print(f"\n  {result['imported']} new, {result['updated']} update(s)")
+        return 0
+
+    print(f"Import complete: {result['imported']} new, {result['updated']} updated")
+    for c in result["conversations"]:
+        action = "+" if c["action"] == "new" else "~"
+        title = _truncate(c["title"] or c["cascade_id"], 60)
+        print(f"  {action} {c['cascade_id']}  {title}")
+
+    return 0
+
+
+def cmd_backup(args: argparse.Namespace) -> int:
+    """Create a consistent backup of the DCR database (ADR-0013)."""
+    from dcr.pack import backup_database
+
+    idx = Indexer(db_path=args.db_path)
+    idx.init_schema()
+    backup_path = backup_database(idx, output_path=args.output)
+    idx.close()
+
+    size = backup_path.stat().st_size
+    print(f"Backup created: {backup_path} ({size / 1024:.1f} KB)")
+    return 0
+
+
+def cmd_restore(args: argparse.Namespace) -> int:
+    """Restore the DCR database from a backup file (ADR-0013)."""
+    from dcr.pack import restore_database
+
+    idx = Indexer(db_path=args.db_path)
+    idx.init_schema()
+    try:
+        result = restore_database(idx, args.backup, force=args.force)
+    except ValueError as exc:
+        idx.close()
+        print(f"Error: {exc}")
+        return 1
+    # idx is closed by restore_database on success
+
+    print(f"Restored from: {result['backup_path']}")
+    print(f"  Backup had:      {result['backup_conversations']} conversations")
+    print(f"  Current DB had:  {result['current_conversations']} conversations")
+    print(f"  Database:        {args.db_path or 'default'}")
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     """Build the argument parser."""
     parser = argparse.ArgumentParser(
@@ -1023,6 +1142,56 @@ def build_parser() -> argparse.ArgumentParser:
     p_serve.add_argument("--no-sync", action="store_true", help="Skip the initial sync at startup")
     p_serve.add_argument("--open", action="store_true", help="Open the page in the default browser at startup")
     p_serve.set_defaults(func=cmd_serve)
+
+    # pack (ADR-0012)
+    p_pack = subparsers.add_parser(
+        "pack",
+        help="Pack devin_local conversations into a compressed SQLite bundle (.dcrpack)",
+        epilog="Only devin_local conversations are packed. Cascade conversations "
+               "are excluded (re-derivable from .pb files). By default packs all "
+               "devin_local conversations; use positional ids or filters to select.",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    p_pack.add_argument("cascade_ids", nargs="*", default=None,
+                        help="Conversation ids/UUIDs to pack (default: all devin_local)")
+    p_pack.add_argument("-o", "--output", default=None,
+                        help="Output file path (default: stdout, binary gzip)")
+    p_pack.add_argument("-p", "--project", default=None, help="Filter by project path (exact or prefix)")
+    p_pack.add_argument("--date-from", dest="date_from", type=_parse_date, default=None,
+                        help="Only conversations created after this date (YYYY-MM-DD)")
+    p_pack.add_argument("--date-to", dest="date_to", type=_parse_date, default=None,
+                        help="Only conversations created before this date (YYYY-MM-DD)")
+    p_pack.add_argument("--no-sync", action="store_true", help="Skip auto-sync before packing")
+    p_pack.set_defaults(func=cmd_pack)
+
+    # unpack (ADR-0012)
+    p_unpack = subparsers.add_parser(
+        "unpack",
+        help="Import conversations from a .dcrpack bundle into this database",
+    )
+    p_unpack.add_argument("bundle", help="Path to the .dcrpack bundle file")
+    p_unpack.add_argument("--dry-run", dest="dry_run", action="store_true",
+                          help="List conversations that would be imported without writing")
+    p_unpack.set_defaults(func=cmd_unpack)
+
+    # backup (ADR-0013)
+    p_backup = subparsers.add_parser(
+        "backup",
+        help="Create a consistent backup of the DCR database (ADR-0013)",
+    )
+    p_backup.add_argument("-o", "--output", default=None,
+                          help="Output path (default: dcr.db.YYYYMMDD-HHMMSS next to the DB)")
+    p_backup.set_defaults(func=cmd_backup)
+
+    # restore (ADR-0013)
+    p_restore = subparsers.add_parser(
+        "restore",
+        help="Restore the DCR database from a backup file (ADR-0013)",
+    )
+    p_restore.add_argument("backup", help="Path to the backup database file")
+    p_restore.add_argument("--force", action="store_true",
+                           help="Override safety check (restore even if current DB has more conversations)")
+    p_restore.set_defaults(func=cmd_restore)
 
     return parser
 

@@ -1,6 +1,6 @@
 # docs/index.md — Source-of-Truth Router
 
-> Last updated: 2026-09-05 (support Windows — chemins plateforme-aware, encodage UTF-8, validation `install-skills.ps1`)
+> Last updated: 2026-09-05 (pack/unpack + backup/restore — ADR-0012 + ADR-0013)
 
 ## Project
 
@@ -30,9 +30,10 @@ Windsurf/Devin Desktop stores conversation histories locally. Cascade uses encry
 | [`/src/dcr/devin_local.py`](../src/dcr/devin_local.py) | Devin Local SQLite reader (`sessions.db` → `TrajectoryInfo`, full-tree, `chat_message` JSON) | Completed (M8 Phase 1A) |
 | [`/src/dcr/indexer.py`](../src/dcr/indexer.py) | SQLite + FTS5 indexing with sync() (both sources, full-tree for Devin Local) | Completed (M4 + M8 Phase 1A) |
 | [`/src/dcr/search.py`](../src/dcr/search.py) | FTS5 search engine with filters and auto-sync | Completed (M5) |
-| [`/src/dcr/cli.py`](../src/dcr/cli.py) | CLI interface (`dcr`) with 8 subcommands (sync, search, list, show, export, status, html, serve) | Completed (M6 + chantier `dcr-serve`) |
+| [`/src/dcr/cli.py`](../src/dcr/cli.py) | CLI interface (`dcr`) with 12 subcommands (sync, search, list, show, export, status, html, serve, pack, unpack, backup, restore) | Completed (M6 + chantier `dcr-serve` + ADR-0012 + ADR-0013) |
 | [`/src/dcr/html_render.py`](../src/dcr/html_render.py) | Shared HTML rendering for `dcr html` (static) + `dcr serve` (interactive) — overview table, sort script, refresh JS, drawer JS | Completed (chantier `dcr-serve`, ADR-0010) |
 | [`/src/dcr/serve.py`](../src/dcr/serve.py) | Local HTTP server (stdlib `http.server`) for interactive overview — refresh + side drawer | Completed (chantier `dcr-serve`, ADR-0010) |
+| [`/src/dcr/pack.py`](../src/dcr/pack.py) | Pack/unpack conversations for transfer between DCR databases (compressed SQLite bundle) + backup/restore | Completed (ADR-0012 + ADR-0013) |
 | [`/.devin/skills/dcr-conversation/SKILL.md`](../.devin/skills/dcr-conversation/SKILL.md) | `@conversation` skill — retrieve & inject past conversation context | Completed (M8 Phase 4) — globally distributed via symlink (ADR-0007, path migrated to XDG by ADR-0008) |
 | [`/scripts/install-skills.sh`](../scripts/install-skills.sh) | Skill installation script (Linux/macOS, symlinks) | Completed (ADR-0007, amended by ADR-0008) |
 | [`/scripts/install-skills.ps1`](../scripts/install-skills.ps1) | Skill installation script (Windows, junctions) | Completed (ADR-0007, amended by ADR-0008) |
@@ -52,11 +53,13 @@ Windsurf/Devin Desktop stores conversation histories locally. Cascade uses encry
 | [ADR-0009](decisions/0009-export-modes.md) | Export modes based on usage audit | Accepted (implementation pending) |
 | [ADR-0010](decisions/0010-local-http-server.md) | Local HTTP server for interactive overview (`dcr serve`) | Accepted (implemented 2026-08-19) |
 | [ADR-0011](decisions/0011-windows-support.md) | Windows support — platform-aware paths + UTF-8 encoding | Accepted (implemented 2026-09-05) |
+| [ADR-0012](decisions/0012-pack-unpack-transfer.md) | `dcr pack` / `dcr unpack` — transfer conversations between DCR databases | Accepted (implemented 2026-09-05) |
+| [ADR-0013](decisions/0013-backup-restore.md) | `dcr backup` / `dcr restore` — database backup and restore | Accepted (implemented 2026-09-05) |
 
 ## Verification
 
 ```bash
-# Run all tests (267 tests)
+# Run all tests (292 tests)
 .venv/bin/pytest tests/ -v
 
 # Schema compatibility check
@@ -80,6 +83,15 @@ python scripts/check_devin_schema.py --json  # JSON for CI
 .venv/bin/dcr serve               # Launch local HTTP server (interactive overview + refresh + drawer)
 .venv/bin/dcr serve --port 9000 --open   # Custom port + open browser
 .venv/bin/dcr serve --no-sync             # Skip initial sync (click Refresh to sync later)
+.venv/bin/dcr pack -o archive.dcrpack      # Pack all devin_local conversations
+.venv/bin/dcr pack 42 -o one.dcrpack       # Pack a single conversation by id
+.venv/bin/dcr pack --project /path -o proj.dcrpack  # Pack by project filter
+.venv/bin/dcr unpack archive.dcrpack       # Import conversations into this DB
+.venv/bin/dcr unpack archive.dcrpack --dry-run  # Preview without writing
+.venv/bin/dcr backup                            # Backup DB (timestamped filename by default)
+.venv/bin/dcr backup -o /path/to/backup.db      # Backup to specific path
+.venv/bin/dcr restore /path/to/backup.db        # Restore from backup (safety check)
+.venv/bin/dcr restore /path/to/backup.db --force  # Restore overriding safety check
 ```
 
 > **Windows**: replace `.venv/bin/` with `.venv\Scripts\` (e.g. `.venv\Scripts\dcr sync`).

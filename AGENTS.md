@@ -51,9 +51,10 @@ python -m venv .venv
 │       ├── parser.py      # Protobuf parsing (CortexTrajectory)
 │       ├── indexer.py     # SQLite + FTS5 indexing
 │       ├── search.py      # Search engine
-│       ├── cli.py         # CLI interface (dcr) — 8 subcommands
+│       ├── cli.py         # CLI interface (dcr) — 12 subcommands
 │       ├── html_render.py # Shared HTML rendering (dcr html + dcr serve) — ADR-0010
 │       ├── serve.py       # Local HTTP server (dcr serve) — ADR-0010
+│       ├── pack.py        # Pack/unpack transfer + backup/restore (ADR-0012 + ADR-0013)
 │       └── models.py      # Pydantic models
 ├── scripts/
 │   ├── install-skills.sh  # Skill install (Linux/macOS, symlinks)
@@ -65,7 +66,8 @@ python -m venv .venv
 │   ├── test_indexer.py
 │   ├── test_search.py
 │   ├── test_cli.py
-│   └── test_serve.py      # dcr serve HTTP server tests
+│   ├── test_serve.py      # dcr serve HTTP server tests
+│   └── test_pack.py       # dcr pack/unpack transfer tests
 └── artifacts/             # Decrypted/exported files (gitignored)
 ```
 
