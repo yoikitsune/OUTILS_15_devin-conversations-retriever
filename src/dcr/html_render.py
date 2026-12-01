@@ -34,7 +34,7 @@ _PAGE_STYLE = """
   th { background: #f1f3f5; font-weight: 600; position: sticky; top: 0; cursor: pointer; }
   th:hover { background: #e9ecef; }
   tr:hover { background: #f8f9fa; }
-  td.title { font-weight: 500; max-width: 300px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  td.title { font-weight: 500; max-width: 300px; white-space: normal; overflow-wrap: break-word; }
   td.num { text-align: right; font-variant-numeric: tabular-nums; color: #666; }
   code { font-size: 0.8rem; color: #888; }
   .summary { display: flex; gap: 2rem; margin-bottom: 1.5rem; }
