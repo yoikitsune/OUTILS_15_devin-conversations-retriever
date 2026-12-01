@@ -205,6 +205,12 @@ class TrajectoryInfo:
     agent_mode: str | None = None
     credit_cost: float | None = None
     acu_cost: float | None = None
+    # Devin Local session classification/context. NULL/empty for Cascade.
+    # workspace_dirs is the authoritative multi-directory list; project_path
+    # remains the display/fallback path for backward compatibility.
+    session_kind: str | None = None
+    session_origin: str | None = None
+    workspace_dirs: list[str] = field(default_factory=list)
     # Explicit overrides for derived properties. When not None, they take
     # precedence over the step-derived values. Used by Devin Local, which
     # has authoritative session-level timestamps/title in `sessions.db`.

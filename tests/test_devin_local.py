@@ -32,6 +32,7 @@ def _make_chat_message(
     thinking: str | None = None,
     tool_calls: list | None = None,
     tool_call_id: str | None = None,
+    chat_extensions: dict | None = None,
 ) -> str:
     """Build a chat_message JSON string as Devin Local stores it."""
     msg: dict = {"message_id": f"msg-{role}-{content[:8]}", "role": role, "content": content}
@@ -41,13 +42,16 @@ def _make_chat_message(
         msg["tool_calls"] = tool_calls
     if tool_call_id is not None:
         msg["tool_call_id"] = tool_call_id
-    msg["metadata"] = {}
+    msg["metadata"] = {"extensions": dict(chat_extensions or {})}
     return json.dumps(msg)
 
 
-def _make_node_metadata(prior_ids: list[int] | None = None) -> str:
+def _make_node_metadata(
+    prior_ids: list[int] | None = None,
+    extensions: dict | None = None,
+) -> str:
     """Build a message_nodes.metadata JSON string."""
-    ext: dict = {}
+    ext: dict = dict(extensions or {})
     if prior_ids is not None:
         ext["compact/prior_node_ids"] = prior_ids
     return json.dumps({"extensions": ext})
@@ -105,8 +109,9 @@ def _build_sessions_db(db_path: Path, sessions: list[dict]) -> None:
     for s in sessions:
         conn.execute(
             """INSERT INTO sessions (id, working_directory, backend_type, model,
-               agent_mode, created_at, last_activity_at, title, main_chain_id, metadata)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+               agent_mode, created_at, last_activity_at, title, main_chain_id,
+               workspace_dirs, metadata)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (
                 s["id"],
                 s.get("working_directory", "/tmp"),
@@ -117,6 +122,7 @@ def _build_sessions_db(db_path: Path, sessions: list[dict]) -> None:
                 s["last_activity_at"],
                 s.get("title"),
                 s.get("main_chain_id"),
+                s.get("workspace_dirs"),
                 json.dumps(s.get("metadata", {})),
             ),
         )
@@ -135,9 +141,10 @@ def _build_sessions_db(db_path: Path, sessions: list[dict]) -> None:
                         n.get("thinking"),
                         n.get("tool_calls"),
                         n.get("tool_call_id"),
+                        n.get("chat_extensions"),
                     ),
                     n["created_at"],
-                    _make_node_metadata(n.get("prior_ids")),
+                    _make_node_metadata(n.get("prior_ids"), n.get("extensions")),
                 ),
             )
     conn.commit()

@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import datetime
 import html as html_mod
+import json
 from typing import Any, Sequence
 
 # Home prefix shortened for display (matches ``cmd_html`` historical behaviour).
@@ -66,6 +67,9 @@ _PAGE_STYLE = """
   #drawer .kv { display: grid; grid-template-columns: 7rem 1fr; gap: 0.25rem 0.5rem; font-size: 0.85rem; }
   #drawer .kv dt { color: #666; }
   #drawer .kv dd { margin: 0; word-break: break-word; }
+  .filters { display: flex; align-items: center; gap: 0.75rem; flex-wrap: wrap; margin-bottom: 1rem; font-size: 0.85rem; color: #555; }
+  .filters select { padding: 0.25rem 0.4rem; border: 1px solid #ccc; border-radius: 5px; background: white; max-width: 22rem; }
+  tr.hidden-by-filter { display: none; }
 """
 
 # Sort script shared by both modes (clickable column headers).
@@ -115,15 +119,35 @@ _REFRESH_SCRIPT = """
     if (!p) return '—';
     return p.startsWith('/home/julien/Sources/') ? '~/' + p.slice('/home/julien/Sources/'.length) : p;
   }
+  function _workspaceList(c) {
+    let dirs = c.workspace_dirs;
+    if (typeof dirs === 'string' && dirs) {
+      try { dirs = JSON.parse(dirs); } catch (e) { dirs = []; }
+    }
+    const project = c.project_path;
+    if (Array.isArray(dirs) && dirs.length) {
+      const clean = dirs.filter(d => d);
+      return project && !clean.includes(project) ? [project].concat(clean) : clean;
+    }
+    return project ? [project] : [];
+  }
+  function _sessionKind(c) {
+    return c.source_type === 'cascade' ? 'cascade' : (c.session_kind || '');
+  }
   function _buildRow(c) {
     const createdTs = c.created_at || 0;
     const updatedTs = c.updated_at || 0;
-    return '<tr data-id="' + c.id + '">'
+    const kind = _sessionKind(c);
+    const origin = c.session_origin || '';
+    const workspaces = _esc(JSON.stringify(_workspaceList(c)));
+    return '<tr data-id="' + c.id + '" data-kind="' + _esc(kind) + '" data-source-type="' + _esc(c.source_type || '') + '" data-origin="' + _esc(origin) + '" data-workspaces="' + workspaces + '">'
       + '<td>' + c.id + '</td>'
       + '<td class="title">' + _esc(c.title || '—') + '</td>'
       + '<td>' + _esc(_shortenHome(c.project_path)) + '</td>'
       + '<td>' + _esc(c.git_branch || '—') + '</td>'
       + '<td>' + _esc(c.model || '—') + '</td>'
+      + '<td>' + _esc(kind || '—') + '</td>'
+      + '<td>' + _esc(origin || '—') + '</td>'
       + '<td data-sort="' + createdTs + '">' + _fmtTs(c.created_at) + '</td>'
       + '<td data-sort="' + updatedTs + '">' + _fmtTs(c.updated_at) + '</td>'
       + '<td class="num">' + c.step_count + '</td>'
@@ -135,6 +159,53 @@ _REFRESH_SCRIPT = """
   function _resetSortState() {
     document.querySelectorAll('th').forEach(th => { delete th.dataset.dir; });
   }
+  function _pathMatches(path, filter) {
+    const f = (filter || '').replace(/\\/+$/, '');
+    return path === f || path.startsWith(f + '/');
+  }
+  function _rowWorkspaces(tr) {
+    try { return JSON.parse(tr.getAttribute('data-workspaces') || '[]'); }
+    catch (e) { return []; }
+  }
+  function _applyConversationFilters() {
+    const typeSel = document.getElementById('filter-type');
+    const projectSel = document.getElementById('filter-project');
+    const originSel = document.getElementById('filter-origin');
+    if (!typeSel || !projectSel || !originSel) return;
+    const type = typeSel.value;
+    const project = projectSel.value;
+    const origin = originSel.value;
+    document.querySelectorAll('table tbody tr[data-id]').forEach(tr => {
+      const kindOk = !type || tr.getAttribute('data-kind') === type;
+      const projectOk = !project || _rowWorkspaces(tr).some(d => _pathMatches(d, project));
+      const originOk = !origin || tr.getAttribute('data-origin') === origin;
+      tr.classList.toggle('hidden-by-filter', !(kindOk && projectOk && originOk));
+    });
+  }
+  function _setFilterOptions(sel, values, allLabel) {
+    const current = sel.value;
+    sel.innerHTML = '<option value="">' + _esc(allLabel) + '</option>'
+      + values.map(v => '<option value="' + _esc(v) + '">' + _esc(_shortenHome(v)) + '</option>').join('');
+    sel.value = values.includes(current) ? current : '';
+  }
+  function _rebuildFilterOptions(convs) {
+    const projectSel = document.getElementById('filter-project');
+    const originSel = document.getElementById('filter-origin');
+    if (!projectSel || !originSel) return;
+    const projects = new Set();
+    const origins = new Set();
+    convs.forEach(c => {
+      _workspaceList(c).forEach(d => projects.add(d));
+      if (c.session_origin) origins.add(c.session_origin);
+    });
+    _setFilterOptions(projectSel, Array.from(projects).sort(), 'Tous les projets');
+    _setFilterOptions(originSel, Array.from(origins).sort(), 'Toutes les origines');
+  }
+  ['filter-type', 'filter-project', 'filter-origin'].forEach(id => {
+    const el = document.getElementById(id);
+    if (el) el.addEventListener('change', _applyConversationFilters);
+  });
+  _applyConversationFilters();
   const btn = document.getElementById('refresh-btn');
   const status = document.getElementById('refresh-status');
   const banner = document.getElementById('error-banner');
@@ -152,6 +223,8 @@ _REFRESH_SCRIPT = """
       const tbody = document.querySelector('table tbody');
       tbody.innerHTML = convs.map(_buildRow).join('');
       _resetSortState();
+      _rebuildFilterOptions(convs);
+      _applyConversationFilters();
       const meta = document.querySelector('.meta');
       if (meta) {
         meta.textContent = 'Generated ' + (data.generated_at || '') + ' — ' + convs.length + ' conversations';
@@ -286,6 +359,35 @@ def _fmt_ts(ts: float | None) -> str:
     return datetime.datetime.fromtimestamp(ts).strftime("%Y-%m-%d %H:%M")
 
 
+def _workspace_dirs(c: dict[str, Any]) -> list[str]:
+    """Return directories usable for project filtering/display.
+
+    ``project_path`` remains included for backward compatibility with the
+    historical project filter; stored ``workspace_dirs`` extend it. When no
+    explicit workspace list exists, ``project_path`` is the fallback.
+    """
+    dirs = c.get("workspace_dirs")
+    if isinstance(dirs, str) and dirs:
+        try:
+            dirs = json.loads(dirs)
+        except json.JSONDecodeError:
+            dirs = []
+    project = c.get("project_path")
+    if isinstance(dirs, list) and dirs:
+        clean = [d for d in dirs if isinstance(d, str) and d]
+        if project and project not in clean:
+            return [project, *clean]
+        return clean
+    return [project] if project else []
+
+
+def _session_kind(c: dict[str, Any]) -> str:
+    """Return the filterable type of a conversation (cascade/desktop/cli/acp)."""
+    if c.get("source_type") == "cascade":
+        return "cascade"
+    return c.get("session_kind") or ""
+
+
 def _row_html(c: dict[str, Any]) -> str:
     """Render a single conversation row as an HTML ``<tr>`` string."""
     created = _fmt_ts(c.get("created_at"))
@@ -299,13 +401,20 @@ def _row_html(c: dict[str, Any]) -> str:
     title = html_mod.escape(c.get("title") or "—")
     created_ts = c.get("created_at") or 0
     updated_ts = c.get("updated_at") or 0
+    kind = _session_kind(c)
+    origin = c.get("session_origin") or ""
+    workspaces = html_mod.escape(json.dumps(_workspace_dirs(c), ensure_ascii=False), quote=True)
     return (
-        f"<tr data-id=\"{c['id']}\">\n"
+        f"<tr data-id=\"{c['id']}\" data-kind=\"{html_mod.escape(kind)}\" "
+        f"data-source-type=\"{html_mod.escape(c.get('source_type') or '')}\" "
+        f"data-origin=\"{html_mod.escape(origin)}\" data-workspaces=\"{workspaces}\">\n"
         f"      <td>{c['id']}</td>\n"
         f"      <td class=\"title\">{title}</td>\n"
         f"      <td>{project}</td>\n"
         f"      <td>{branch}</td>\n"
         f"      <td>{model}</td>\n"
+        f"      <td>{html_mod.escape(kind or '—')}</td>\n"
+        f"      <td>{html_mod.escape(origin or '—')}</td>\n"
         f"      <td data-sort=\"{created_ts}\">{created}</td>\n"
         f"      <td data-sort=\"{updated_ts}\">{updated}</td>\n"
         f"      <td class=\"num\">{c.get('step_count', 0)}</td>\n"
@@ -313,6 +422,33 @@ def _row_html(c: dict[str, Any]) -> str:
         f"      <td class=\"num\">{c.get('checkpoint_count', 0)}</td>\n"
         f"      <td><code>{html_mod.escape(c.get('cascade_id') or '')}</code></td>\n"
         f"    </tr>"
+    )
+
+
+def _filter_bar_html(convs: Sequence[dict[str, Any]]) -> str:
+    """Render the serve-mode filter bar (type/project/origin)."""
+    projects = sorted({d for c in convs for d in _workspace_dirs(c)})
+    origins = sorted({c.get("session_origin") for c in convs if c.get("session_origin")})
+
+    def options(values: list[str]) -> str:
+        return "".join(
+            f'<option value="{html_mod.escape(v, quote=True)}">'
+            f'{html_mod.escape(v.replace(_HOME_PREFIX, _HOME_REPLACEMENT))}</option>'
+            for v in values
+        )
+
+    return (
+        '<div class="filters">\n'
+        '  <label>Type <select id="filter-type">'
+        '<option value="">Tous</option>'
+        '<option value="desktop">desktop</option>'
+        '<option value="cli">cli</option>'
+        '<option value="acp">acp</option>'
+        '<option value="cascade">cascade</option>'
+        '</select></label>\n'
+        f'  <label>Projet <select id="filter-project"><option value="">Tous les projets</option>{options(projects)}</select></label>\n'
+        f'  <label>Origin <select id="filter-origin"><option value="">Toutes les origines</option>{options(origins)}</select></label>\n'
+        '</div>\n'
     )
 
 
@@ -338,11 +474,12 @@ def render_overview_html(
     n_convs = len(convs)
     n_steps = sum(c.get("step_count", 0) or 0 for c in convs)
     n_rounds = sum(c.get("round_count", 0) or 0 for c in convs)
-    n_projects = len({c.get("project_path") for c in convs if c.get("project_path")})
+    n_projects = len({d for c in convs for d in _workspace_dirs(c)})
     generated_at = datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
     rows_html = "\n".join(_row_html(c) for c in convs)
 
     toolbar = ""
+    filter_bar = ""
     if with_refresh_button:
         toolbar = (
             '<div class="toolbar">\n'
@@ -351,6 +488,7 @@ def render_overview_html(
             '  </div>\n'
             '  <div id="error-banner"></div>\n'
         )
+        filter_bar = _filter_bar_html(convs)
 
     # Side drawer (phase 2) — only in serve mode. The drawer markup is
     # static; its content is populated by the drawer script on row click.
@@ -366,7 +504,7 @@ def render_overview_html(
 
     fragment = f"""<h1>Conversations Overview</h1>
 <div class="meta">Generated {generated_at} — {n_convs} conversations</div>
-{toolbar}<div class="summary">
+{toolbar}{filter_bar}<div class="summary">
   <div class="stat"><div class="val">{n_convs}</div><div class="label">Conversations</div></div>
   <div class="stat"><div class="val">{n_steps}</div><div class="label">Steps</div></div>
   <div class="stat"><div class="val">{n_rounds}</div><div class="label">Rounds</div></div>
@@ -374,7 +512,7 @@ def render_overview_html(
 </div>
 <table>
 <thead><tr>
-  <th>ID</th><th>Title</th><th>Project</th><th>Branch</th><th>Model</th>
+  <th>ID</th><th>Title</th><th>Project</th><th>Branch</th><th>Model</th><th>Type</th><th>Origin</th>
   <th>Created</th><th>Updated</th><th>Steps</th><th>Rounds</th><th>CPs</th><th>Cascade</th>
 </tr></thead>
 <tbody>

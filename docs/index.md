@@ -1,6 +1,6 @@
 # docs/index.md — Source-of-Truth Router
 
-> Last updated: 2026-09-05 (pack/unpack + backup/restore — ADR-0012 + ADR-0013)
+> Last updated: 2026-12-01 (filtres de sessions Devin Local — kind/origin/workspace_dirs)
 
 ## Project
 
@@ -28,11 +28,11 @@ Windsurf/Devin Desktop stores conversation histories locally. Cascade uses encry
 | [`/src/dcr/decrypt.py`](../src/dcr/decrypt.py) | AES-256-GCM decryption of `.pb` files | Completed (M2) |
 | [`/src/dcr/parser.py`](../src/dcr/parser.py) | Protobuf wire-format parsing (enrichment: thinking, tool_calls — Phase 1B, cancelled) | Completed (M3) — enrichment cancelled (Cascade abandoned) |
 | [`/src/dcr/devin_local.py`](../src/dcr/devin_local.py) | Devin Local SQLite reader (`sessions.db` → `TrajectoryInfo`, full-tree, `chat_message` JSON) | Completed (M8 Phase 1A) |
-| [`/src/dcr/indexer.py`](../src/dcr/indexer.py) | SQLite + FTS5 indexing with sync() (both sources, full-tree for Devin Local) | Completed (M4 + M8 Phase 1A) |
+| [`/src/dcr/indexer.py`](../src/dcr/indexer.py) | SQLite + FTS5 indexing with sync() (both sources, full-tree for Devin Local, session kind/origin/workspace capture) | Completed (M4 + M8 Phase 1A + session filters 2026-12-01) |
 | [`/src/dcr/search.py`](../src/dcr/search.py) | FTS5 search engine with filters and auto-sync | Completed (M5) |
 | [`/src/dcr/cli.py`](../src/dcr/cli.py) | CLI interface (`dcr`) with 12 subcommands (sync, search, list, show, export, status, html, serve, pack, unpack, backup, restore) | Completed (M6 + chantier `dcr-serve` + ADR-0012 + ADR-0013) |
-| [`/src/dcr/html_render.py`](../src/dcr/html_render.py) | Shared HTML rendering for `dcr html` (static) + `dcr serve` (interactive) — overview table, sort script, refresh JS, drawer JS | Completed (chantier `dcr-serve`, ADR-0010) |
-| [`/src/dcr/serve.py`](../src/dcr/serve.py) | Local HTTP server (stdlib `http.server`) for interactive overview — refresh + side drawer | Completed (chantier `dcr-serve`, ADR-0010) |
+| [`/src/dcr/html_render.py`](../src/dcr/html_render.py) | Shared HTML rendering for `dcr html` (static) + `dcr serve` (interactive) — overview table, sort script, refresh JS, type/project/origin filters, drawer JS | Completed (chantier `dcr-serve`, ADR-0010 + session filters 2026-12-01) |
+| [`/src/dcr/serve.py`](../src/dcr/serve.py) | Local HTTP server (stdlib `http.server`) for interactive overview — refresh + side drawer + kind/project/origin API filters | Completed (chantier `dcr-serve`, ADR-0010 + session filters 2026-12-01) |
 | [`/src/dcr/pack.py`](../src/dcr/pack.py) | Pack/unpack conversations for transfer between DCR databases (compressed SQLite bundle) + backup/restore | Completed (ADR-0012 + ADR-0013) |
 | [`/.devin/skills/dcr-conversation/SKILL.md`](../.devin/skills/dcr-conversation/SKILL.md) | `@conversation` skill — retrieve & inject past conversation context | Completed (M8 Phase 4) — globally distributed via symlink (ADR-0007, path migrated to XDG by ADR-0008) |
 | [`/scripts/install-skills.sh`](../scripts/install-skills.sh) | Skill installation script (Linux/macOS, symlinks) | Completed (ADR-0007, amended by ADR-0008) |
@@ -59,7 +59,7 @@ Windsurf/Devin Desktop stores conversation histories locally. Cascade uses encry
 ## Verification
 
 ```bash
-# Run all tests (292 tests)
+# Run all tests (309 tests collected; real-data tests depend on local sources)
 .venv/bin/pytest tests/ -v
 
 # Schema compatibility check
@@ -72,6 +72,8 @@ python scripts/check_devin_schema.py --json  # JSON for CI
 .venv/bin/dcr list -l 5  # List 5 most recent conversations
 .venv/bin/dcr list -p /path/to/project  # Filter by project path
 .venv/bin/dcr list --source-type devin_local  # Filter by source type
+.venv/bin/dcr list --kind acp                # Filter by detected/self-tagged session kind
+.venv/bin/dcr list --origin superviseur-worker  # Filter by x-dcr-session-origin
 .venv/bin/dcr search "protobuf"  # Full-text search (includes archived)
 .venv/bin/dcr search "read" --source-type devin_local  # Filter by source type
 .venv/bin/dcr search "file_path" -s tool_calls  # Search tool_calls table
@@ -85,7 +87,7 @@ python scripts/check_devin_schema.py --json  # JSON for CI
 .venv/bin/dcr serve --no-sync             # Skip initial sync (click Refresh to sync later)
 .venv/bin/dcr pack -o archive.dcrpack      # Pack all devin_local conversations
 .venv/bin/dcr pack 42 -o one.dcrpack       # Pack a single conversation by id
-.venv/bin/dcr pack --project /path -o proj.dcrpack  # Pack by project filter
+.venv/bin/dcr pack --project /path -o proj.dcrpack  # Pack by project filter (matches every workspace_dirs entry)
 .venv/bin/dcr unpack archive.dcrpack       # Import conversations into this DB
 .venv/bin/dcr unpack archive.dcrpack --dry-run  # Preview without writing
 .venv/bin/dcr backup                            # Backup DB (timestamped filename by default)

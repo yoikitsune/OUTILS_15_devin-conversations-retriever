@@ -18,7 +18,7 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
-from dcr.indexer import Indexer
+from dcr.indexer import Indexer, _project_filter
 
 # Bundle format version — bump when the bundle structure changes.
 # Unpack checks this and refuses bundles from incompatible future versions.
@@ -57,7 +57,10 @@ CREATE TABLE conversations (
     agent_mode TEXT,
     credit_cost REAL,
     acu_cost REAL,
-    imported INTEGER DEFAULT 0
+    imported INTEGER DEFAULT 0,
+    session_kind TEXT,
+    session_origin TEXT,
+    workspace_dirs TEXT
 );
 
 CREATE TABLE rounds (
@@ -129,6 +132,9 @@ _CONV_COLUMNS = [
     "step_count", "round_count", "checkpoint_count", "pb_mtime", "pb_size",
     "archived", "archived_at", "indexed_at", "source_type", "agent_mode",
     "credit_cost", "acu_cost", "imported",
+    # Session classification/context (additive; absent in format-v1 bundles
+    # written before these fields existed).
+    "session_kind", "session_origin", "workspace_dirs",
 ]
 _ROUND_COLUMNS = ["conversation_id", "round_number", "prompt", "start_step", "end_step"]
 _STEP_COLUMNS = [
@@ -168,7 +174,7 @@ def _select_conversation_ids(
         idx: Source indexer (initialized).
         cascade_ids: If given, restrict to these cascade_ids (UUID or numeric
             DB id, resolved to numeric DB id).
-        project: If given, filter by project path (exact or prefix).
+        project: If given, filter by project path (exact or path-prefix) across project_path and workspace_dirs.
         date_from: If given, only conversations created after this timestamp.
         date_to: If given, only conversations created before this timestamp.
 
@@ -199,8 +205,9 @@ def _select_conversation_ids(
         params.extend(numeric_ids)
 
     if project:
-        conditions.append("(project_path = ? OR project_path LIKE ?)")
-        params.extend([project, project + "/%"])
+        condition, condition_params = _project_filter("conversations", project)
+        conditions.append(condition)
+        params.extend(condition_params)
 
     if date_from is not None:
         conditions.append("created_at >= ?")
@@ -358,6 +365,14 @@ def unpack_bundle(
         )
         bundle_convs = [dict(row) for row in cur.fetchall()]
 
+        # Additive schema compatibility: bundles written before the session
+        # classification fields existed do not have these columns. Select only
+        # the columns present, then re-expand with NULL defaults.
+        bundle_conv_columns = {
+            row[1] for row in bconn.execute("PRAGMA table_info(conversations)").fetchall()
+        }
+        selectable_conv_columns = [c for c in _CONV_COLUMNS if c in bundle_conv_columns]
+
         result: dict[str, Any] = {
             "imported": 0,
             "updated": 0,
@@ -391,12 +406,13 @@ def unpack_bundle(
             old_conv_id = bc["id"]
             cascade_id = bc["cascade_id"]
 
-            # Fetch all column values from the bundle for this conversation.
+            # Fetch all column values available in the bundle for this conversation.
             cur = bconn.execute(
-                f"SELECT {', '.join(_CONV_COLUMNS)} FROM conversations WHERE id = ?",
+                f"SELECT {', '.join(selectable_conv_columns)} FROM conversations WHERE id = ?",
                 (old_conv_id,),
             )
-            vals = list(cur.fetchone())
+            present_vals = dict(zip(selectable_conv_columns, cur.fetchone()))
+            vals = [present_vals.get(c) for c in _CONV_COLUMNS]
 
             # Split vals into logical groups (by _CONV_COLUMNS index):
             #   0: cascade_id
@@ -404,8 +420,10 @@ def unpack_bundle(
             #   15-17: archived, archived_at, indexed_at (overridden on import)
             #   18-21: source_type, agent_mode, credit_cost, acu_cost
             #   22: imported (overridden to 1 on import)
+            #   23-25: session_kind, session_origin, workspace_dirs
             core_vals = vals[1:15]       # trajectory_id .. pb_size
             src_vals = vals[18:22]       # source_type .. acu_cost
+            session_vals = vals[23:26]   # session classification/context
 
             # Check if conversation exists in target
             cur = idx.conn.execute(
@@ -427,9 +445,10 @@ def unpack_bundle(
                        archived = 0, archived_at = NULL,
                        indexed_at = datetime('now'),
                        source_type = ?, agent_mode = ?, credit_cost = ?, acu_cost = ?,
+                       session_kind = ?, session_origin = ?, workspace_dirs = ?,
                        imported = 1
                        WHERE id = ?""",
-                    (*core_vals, *src_vals, conv_id),
+                    (*core_vals, *src_vals, *session_vals, conv_id),
                 )
                 # Delete old child rows (triggers clean FTS5)
                 for table, _ in _CHILD_TABLES:
@@ -444,9 +463,10 @@ def unpack_bundle(
                         project_path, git_branch, model, created_at, updated_at,
                         step_count, round_count, checkpoint_count, pb_mtime, pb_size,
                         archived, archived_at, indexed_at, source_type, agent_mode,
-                        credit_cost, acu_cost, imported)
-                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, datetime('now'), ?, ?, ?, ?, 1)""",
-                    (cascade_id, *core_vals, *src_vals),
+                        credit_cost, acu_cost, imported,
+                        session_kind, session_origin, workspace_dirs)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, datetime('now'), ?, ?, ?, ?, 1, ?, ?, ?)""",
+                    (cascade_id, *core_vals, *src_vals, *session_vals),
                 )
                 conv_id = cur2.lastrowid
 

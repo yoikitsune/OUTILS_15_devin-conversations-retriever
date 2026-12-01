@@ -8,6 +8,7 @@ See docs/architecture.md for schema design.
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import sqlite3
@@ -54,6 +55,11 @@ CREATE TABLE IF NOT EXISTS conversations (
     agent_mode TEXT,
     credit_cost REAL,
     acu_cost REAL,
+    -- Devin Local session classification/context (session 1096 conventions).
+    -- workspace_dirs is a JSON array serialized as TEXT.
+    session_kind TEXT,
+    session_origin TEXT,
+    workspace_dirs TEXT,
     -- ADR-0012: conversations imported via `dcr unpack` are exempt from
     -- sync archival (they have no row in the local sessions.db).
     imported INTEGER DEFAULT 0
@@ -245,7 +251,43 @@ MIGRATION_SQL = [
     # ADR-0012: imported flag for conversations transferred via dcr unpack.
     "ALTER TABLE conversations ADD COLUMN imported INTEGER DEFAULT 0",
     "CREATE INDEX IF NOT EXISTS idx_conversations_imported ON conversations(imported)",
+    # Devin Local session classification/context (session 1096 conventions).
+    "ALTER TABLE conversations ADD COLUMN session_kind TEXT",
+    "ALTER TABLE conversations ADD COLUMN session_origin TEXT",
+    "ALTER TABLE conversations ADD COLUMN workspace_dirs TEXT",
+    "CREATE INDEX IF NOT EXISTS idx_conversations_session_kind ON conversations(session_kind)",
+    "CREATE INDEX IF NOT EXISTS idx_conversations_session_origin ON conversations(session_origin)",
 ]
+
+
+def _decode_workspace_dirs(raw: Any) -> list[str]:
+    """Decode the SQL TEXT representation of workspace_dirs into a list."""
+    if not raw or not isinstance(raw, str):
+        return []
+    try:
+        parsed = json.loads(raw)
+    except (json.JSONDecodeError, TypeError):
+        return []
+    if not isinstance(parsed, list):
+        return []
+    return [item for item in parsed if isinstance(item, str) and item]
+
+
+def _project_filter(alias: str, project: str) -> tuple[str, list[str]]:
+    """Return the SQL condition and params for exact/path-prefix project matching.
+
+    The match is segment-aware (``/proj`` matches ``/proj`` and
+    ``/proj/sub`` but not ``/project``), mirroring the historical ``dcr list``
+    filter. For Devin Local conversations the condition also inspects every
+    directory in the JSON ``workspace_dirs`` array.
+    """
+    prefix = project + "/%"
+    condition = (
+        f"({alias}.project_path = ? OR {alias}.project_path LIKE ? "
+        f"OR EXISTS (SELECT 1 FROM json_each({alias}.workspace_dirs) AS ws "
+        f"WHERE ws.value = ? OR ws.value LIKE ?))"
+    )
+    return condition, [project, prefix, project, prefix]
 
 
 class Indexer:
@@ -340,6 +382,12 @@ class Indexer:
         """
         self.init_schema()
 
+        workspace_dirs_json = (
+            json.dumps(traj.workspace_dirs or [], ensure_ascii=False)
+            if traj.source_type == "devin_local"
+            else None
+        )
+
         # Check if conversation already exists (preserve stable numeric ID)
         cur = self.conn.execute(
             "SELECT id FROM conversations WHERE cascade_id = ?",
@@ -358,7 +406,8 @@ class Indexer:
                    pb_mtime = ?, pb_size = ?,
                    archived = 0, archived_at = NULL,
                    indexed_at = datetime('now'),
-                   source_type = ?, agent_mode = ?, credit_cost = ?, acu_cost = ?
+                   source_type = ?, agent_mode = ?, credit_cost = ?, acu_cost = ?,
+                   session_kind = ?, session_origin = ?, workspace_dirs = ?
                    WHERE id = ?""",
                 (
                     traj.trajectory_id,
@@ -379,6 +428,9 @@ class Indexer:
                     traj.agent_mode,
                     traj.credit_cost,
                     traj.acu_cost,
+                    traj.session_kind,
+                    traj.session_origin,
+                    workspace_dirs_json,
                     conv_id,
                 ),
             )
@@ -394,8 +446,9 @@ class Indexer:
                    (cascade_id, trajectory_id, title, trajectory_type, source,
                     project_path, git_branch, model, created_at, updated_at,
                     step_count, round_count, checkpoint_count, pb_mtime, pb_size,
-                    source_type, agent_mode, credit_cost, acu_cost)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    source_type, agent_mode, credit_cost, acu_cost,
+                    session_kind, session_origin, workspace_dirs)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                 (
                     cascade_id,
                     traj.trajectory_id,
@@ -416,6 +469,9 @@ class Indexer:
                     traj.agent_mode,
                     traj.credit_cost,
                     traj.acu_cost,
+                    traj.session_kind,
+                    traj.session_origin,
+                    workspace_dirs_json,
                 ),
             )
             conv_id = cur.lastrowid
@@ -798,14 +854,15 @@ class Indexer:
         # (imported=1) are excluded — they have no row in sessions.db
         # and must not be re-synced or archived.
         cur = self.conn.execute(
-            """SELECT c.cascade_id, c.updated_at, c.step_count, MAX(s.timestamp)
+            """SELECT c.cascade_id, c.updated_at, c.step_count, MAX(s.timestamp),
+                      c.session_kind, c.workspace_dirs
                FROM conversations c
                LEFT JOIN steps s ON s.conversation_id = c.id
                WHERE c.source_type = 'devin_local' AND c.imported = 0
                GROUP BY c.cascade_id"""
         )
-        indexed: dict[str, tuple[float, int, float]] = {
-            row[0]: (row[1] or 0.0, row[2] or 0, row[3] or 0.0)
+        indexed: dict[str, tuple[float, int, float, str | None, str | None]] = {
+            row[0]: (row[1] or 0.0, row[2] or 0, row[3] or 0.0, row[4], row[5])
             for row in cur.fetchall()
         }
 
@@ -846,14 +903,22 @@ class Indexer:
                 last_activity = float(s["last_activity_at"]) if s["last_activity_at"] else 0.0
                 prev = indexed.get(sid)
                 if prev is not None:
-                    prev_updated, prev_steps, prev_max_ts = prev
+                    prev_updated, prev_steps, prev_max_ts, prev_kind, prev_workspaces = prev
                     if node_stats is not None:
                         max_node_ts, node_count = node_stats.get(sid, (0.0, 0))
                     else:
                         max_node_ts, node_count = 0.0, prev_steps
+                    # Schema backfill: rows indexed before the session fields
+                    # existed must be re-read once even when their incremental
+                    # watermarks are unchanged. session_origin is NOT a signal
+                    # (NULL is legitimate); session_kind and workspace_dirs are
+                    # always populated by the reader (ACP fallback + working
+                    # directory fallback).
+                    needs_kind_backfill = prev_kind is None or prev_workspaces is None
                     if (last_activity <= prev_updated
                             and max_node_ts <= prev_max_ts
-                            and node_count == prev_steps):
+                            and node_count == prev_steps
+                            and not needs_kind_backfill):
                         unchanged += 1
                         continue
                 try:
@@ -967,14 +1032,23 @@ class Indexer:
         }
 
     def list_conversations(
-        self, limit: int = 50, project: str | None = None, source_type: str | None = None
+        self,
+        limit: int = 50,
+        project: str | None = None,
+        source_type: str | None = None,
+        kind: str | None = None,
+        origin: str | None = None,
     ) -> list[dict[str, Any]]:
         """List indexed conversations.
 
         Args:
             limit: Maximum number of conversations to return.
-            project: If given, filter by project path (exact or prefix match).
+            project: If given, filter by project path (exact or path-prefix
+                match) across ``project_path`` and every ``workspace_dirs`` entry.
             source_type: If given, filter by source type ("cascade" or "devin_local").
+            kind: If given, filter by session kind. ``cascade`` selects Cascade
+                conversations; other values match ``conversations.session_kind``.
+            origin: If given, exact-match ``conversations.session_origin``.
 
         Returns:
             List of dicts with conversation metadata.
@@ -982,18 +1056,29 @@ class Indexer:
         conditions: list[str] = []
         params: list[Any] = []
         if project:
-            conditions.append("(project_path = ? OR project_path LIKE ?)")
-            params.extend([project, project + "/%"])
+            condition, condition_params = _project_filter("conversations", project)
+            conditions.append(condition)
+            params.extend(condition_params)
         if source_type:
             conditions.append("source_type = ?")
             params.append(source_type)
+        if kind:
+            if kind == "cascade":
+                conditions.append("source_type = 'cascade'")
+            else:
+                conditions.append("session_kind = ?")
+                params.append(kind)
+        if origin:
+            conditions.append("session_origin = ?")
+            params.append(origin)
         where = f"WHERE {' AND '.join(conditions)}" if conditions else ""
         cur = self.conn.execute(
             f"""SELECT id, cascade_id, trajectory_id, title,
                       step_count, round_count, checkpoint_count,
                       project_path, git_branch, model, created_at, updated_at,
                       pb_mtime, indexed_at, archived, archived_at,
-                      source_type, agent_mode, credit_cost, acu_cost
+                      source_type, agent_mode, credit_cost, acu_cost,
+                      session_kind, session_origin, workspace_dirs
                FROM conversations
                {where}
                ORDER BY created_at DESC
@@ -1001,7 +1086,10 @@ class Indexer:
             (*params, limit),
         )
         columns = [d[0] for d in cur.description]
-        return [dict(zip(columns, row)) for row in cur.fetchall()]
+        convs = [dict(zip(columns, row)) for row in cur.fetchall()]
+        for conv in convs:
+            conv["workspace_dirs"] = _decode_workspace_dirs(conv.get("workspace_dirs"))
+        return convs
 
     def get_conversation(self, cascade_id: str) -> dict[str, Any] | None:
         """Get a conversation with its rounds, steps, and checkpoints.
@@ -1080,6 +1168,7 @@ class Indexer:
                       checkpoint_count, pb_mtime, indexed_at,
                       archived, archived_at,
                       source_type, agent_mode, credit_cost, acu_cost,
+                      session_kind, session_origin, workspace_dirs,
                       imported
                FROM conversations WHERE id = ?""",
             (db_id,),
@@ -1089,6 +1178,7 @@ class Indexer:
             return None
         columns = [d[0] for d in cur.description]
         conv = dict(zip(columns, row))
+        conv["workspace_dirs"] = _decode_workspace_dirs(conv.get("workspace_dirs"))
 
         cur = self.conn.execute(
             """SELECT step_index, checkpoint_index,
@@ -1128,12 +1218,14 @@ class Indexer:
                       checkpoint_count, pb_mtime, indexed_at,
                       archived, archived_at,
                       source_type, agent_mode, credit_cost, acu_cost,
+                      session_kind, session_origin, workspace_dirs,
                       imported
                FROM conversations WHERE id = ?""",
             (conv_id,),
         )
         columns = [d[0] for d in cur.description]
         conv = dict(zip(columns, cur.fetchone()))
+        conv["workspace_dirs"] = _decode_workspace_dirs(conv.get("workspace_dirs"))
 
         # Rounds
         cur = self.conn.execute(

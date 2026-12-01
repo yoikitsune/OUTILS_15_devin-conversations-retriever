@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from dcr.indexer import DEFAULT_DB_PATH, Indexer
+from dcr.indexer import DEFAULT_DB_PATH, Indexer, _project_filter
 
 
 @dataclass
@@ -103,8 +103,9 @@ class SearchEngine:
         params: list[Any] = []
 
         if project:
-            conv_filters.append("(c.project_path = ? OR c.project_path LIKE ?)")
-            params.extend([project, project + "%"])
+            condition, condition_params = _project_filter("c", project)
+            conv_filters.append(condition)
+            params.extend(condition_params)
 
         if date_from is not None:
             conv_filters.append("c.created_at >= ?")

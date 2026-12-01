@@ -276,7 +276,13 @@ def cmd_list(args: argparse.Namespace) -> int:
     idx.init_schema()
     if not args.no_sync:
         idx.sync()
-    convs = idx.list_conversations(limit=args.limit, project=args.project, source_type=args.source_type)
+    convs = idx.list_conversations(
+        limit=args.limit,
+        project=args.project,
+        source_type=args.source_type,
+        kind=args.kind,
+        origin=args.origin,
+    )
     idx.close()
 
     if not convs:
@@ -1080,6 +1086,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_list.add_argument("--source-type", dest="source_type", default=None,
                         choices=["cascade", "devin_local"],
                         help="Filter by source type")
+    p_list.add_argument("--kind", default=None,
+                        choices=["cascade", "desktop", "cli", "acp"],
+                        help="Filter by session kind (cascade/desktop/cli/acp)")
+    p_list.add_argument("--origin", default=None,
+                        help="Filter by exact session origin (x-dcr-session-origin)")
     p_list.add_argument("--no-sync", action="store_true", help="Skip auto-sync before listing")
     p_list.set_defaults(func=cmd_list)
 

@@ -1,6 +1,6 @@
 # Architecture — Devin Conversations Retriever
 
-> Last updated: 2026-09-05 (pack/unpack + backup/restore — ADR-0012 + ADR-0013, 292 tests)
+> Last updated: 2026-12-01 (filtres de sessions Devin Local — kind/origin/workspace_dirs, 309 tests)
 
 ## Overview
 
@@ -133,6 +133,9 @@
   - `on_main_chain` (computed via tip→root walk on `sessions.main_chain_id`) → new `steps` column (0/1)
   - `metadata.extensions["compact/prior_node_ids"]` → `checkpoints` (session_summary = compaction node's content)
   - `sessions.metadata.total_credit_cost` → `credit_cost`; `sessions.metadata.total_acu_cost` → `acu_cost` (NO token_input/output/cached — they don't exist at session level)
+  - `sessions.metadata.client_meta["x-dcr-session-kind"]` → `session_kind` when present; otherwise heuristic classification: `desktop` if the first system node contains `inside Devin Desktop`, `cli` if a user node carries `chisel/client-message-id` in `chat_message.metadata.extensions` (node-level metadata is also tolerated), `acp` as fallback
+  - `sessions.metadata.client_meta["x-dcr-session-origin"]` → `session_origin` (NULL when absent)
+  - `sessions.workspace_dirs` (JSON array) → `workspace_dirs`; `sessions.working_directory` is the fallback when the array is empty/absent. `project_path` still stores `working_directory` for display/backward compatibility
 - **Full-tree rationale**: 62 % of nodes are lateral branches (regenerations, edited prompts) — valuable signal for `cascade-self-config` diagnosis. `on_main_chain` flag keeps default `dcr show` lean; `dcr show --full-tree` (Phase 2.5) surfaces branches.
 - **Schema versioning**: reads `refinery_schema_history` — warns on unknown versions, degrades gracefully (additive schema). `KNOWN_SCHEMA_VERSION = 21` (verified 2026-12-01 — migrations 17–21 are `subagent_heads`, `tool_call_state_source_nodes`, `add_message_search`, `live_row_times`, `window_tools`; all additive, none affect columns read by dcr). See ADR-0006 for compatibility strategy, `scripts/check_devin_schema.py` for deep checks, `tests/test_schema_compat.py` for CI tripwire.
 - **Skill observability (known blind spot)**: model-invoked skills are visible — `chat_message.tool_calls` entries with `name="skill"` and `arguments={"skill": "<name>"}`, plus a tool-result node containing `<skill name="..." status="running">`. **Slash-invoked skills leave no trace in `sessions.db`**: the injected content is not stored in `chat_message`, there is no dedicated column/table/metadata extension (only `agent-ext/skills-loaded`, the *catalog* of available skills, exists), and `prompt_history` stores no `/...` commands. Devin Desktop emits `skill-invoked`/`skill-activated` telemetry events but only to an ephemeral spool (`skill_events_spool.jsonl`, drained off-box) — not persisted locally. ATIF `transcripts/*.json` show the same limitation (tool calls only).
@@ -141,7 +144,7 @@
 
 - **Database**: `~/.local/share/dcr/dcr.db` (Linux/macOS) or `%LOCALAPPDATA%\dcr\dcr.db` (Windows) — or configurable via `--db`
 - **Tables**:
-  - `conversations`: id, cascade_id, trajectory_id, title, trajectory_type, source, project_path, git_branch, model, created_at, updated_at, step_count, round_count, checkpoint_count, pb_mtime, pb_size, archived, archived_at, indexed_at, **`source_type`** ('cascade'|'devin_local'), **`agent_mode`** (verified: normal/accept-edits/bypass/''), **`credit_cost`**, **`acu_cost`**
+  - `conversations`: id, cascade_id, trajectory_id, title, trajectory_type, source, project_path, git_branch, model, created_at, updated_at, step_count, round_count, checkpoint_count, pb_mtime, pb_size, archived, archived_at, indexed_at, **`source_type`** ('cascade'|'devin_local'), **`agent_mode`** (verified: normal/accept-edits/bypass/''), **`credit_cost`**, **`acu_cost`**, **`session_kind`** (desktop/cli/acp for Devin Local; NULL for Cascade), **`session_origin`**, **`workspace_dirs`** (JSON array serialized as TEXT)
   - `rounds`: id, conversation_id, round_number, prompt, start_step, end_step
   - `steps`: id, conversation_id, step_index, type, status, variant_field, content_text, timestamp, model, **`role`** (user/assistant/system/tool), **`thinking`**, **`tool_calls_json`**, **`tool_call_id`**, **`node_id`** (Devin Local), **`parent_node_id`** (Devin Local), **`on_main_chain`** (0/1, Devin Local)
   - `checkpoints`: id, conversation_id, step_index, checkpoint_index, user_intent, session_summary, code_change_summary, memory_summary, conversation_title, plan_snapshot, intent_only, included_step_index_start, included_step_index_end, edited_files
@@ -149,16 +152,16 @@
 - **FTS5 virtual tables**: `rounds_fts` (prompt), `steps_fts` (content_text), `checkpoints_fts` (user_intent, session_summary, code_change_summary, memory_summary, conversation_title), `tool_calls_fts` (arguments_json, result_text)
 - **Triggers**: 12 auto-sync triggers (insert/delete/update on each FTS5 table: rounds, steps, checkpoints, tool_calls)
 - **Indexes**: cascade_id, project_path, created_at, archived, source_type, conversation_id (rounds/steps/checkpoints)
-- **Migrations**: `MIGRATION_SQL` list — `ALTER TABLE` statements run after `SCHEMA_SQL`, with `try/except` for idempotency. ADR-0005 columns added here (source_type, agent_mode, credit_cost, acu_cost, role, thinking, tool_calls_json, tool_call_id, node_id, parent_node_id, on_main_chain).
+- **Migrations**: `MIGRATION_SQL` list — `ALTER TABLE` statements run after `SCHEMA_SQL`, with `try/except` for idempotency. ADR-0005 columns added here (source_type, agent_mode, credit_cost, acu_cost, role, thinking, tool_calls_json, tool_call_id, node_id, parent_node_id, on_main_chain). Session-filter columns (`session_kind`, `session_origin`, `workspace_dirs`) are likewise additive migrations; pre-existing Devin Local rows with NULL `session_kind` or `workspace_dirs` are re-read once by the sync backfill logic.
 - **Indexing strategy — Cascade**: Incremental — skip files where mtime + size match existing record. Conversations whose `.pb` file no longer exists are **archived** (archived=1), never deleted. (Cascade parser enrichment deferred to Phase 1B — see ADR-0005 D5.)
-- **Indexing strategy — Devin Local**: Incremental on three signals (see `_sync_devin_local`): `sessions.last_activity_at` (title/metadata changes), `MAX(message_nodes.created_at)` (nodes newer than last recorded activity), and `message_nodes` row count vs indexed `step_count` (same-second appends and backdated batch inserts — `last_activity_at` is NOT bumped by every `message_nodes` write, e.g. compaction/forest rewrites; verified 2026-12-01, see B10 in progress.md). **Full-tree** indexing (all `message_nodes`, not just main chain). Sessions absent from `sessions.db` are **archived** (same principle — never delete). Opened in `mode=ro` to avoid lock contention.
+- **Indexing strategy — Devin Local**: Incremental on three signals (see `_sync_devin_local`): `sessions.last_activity_at` (title/metadata changes), `MAX(message_nodes.created_at)` (nodes newer than last recorded activity), and `message_nodes` row count vs indexed `step_count` (same-second appends and backdated batch inserts — `last_activity_at` is NOT bumped by every `message_nodes` write, e.g. compaction/forest rewrites; verified 2026-12-01, see B10 in progress.md). A fourth signal is schema backfill: rows indexed before `session_kind`/`workspace_dirs` existed are re-read once, even when unchanged. **Full-tree** indexing (all `message_nodes`, not just main chain). Sessions absent from `sessions.db` are **archived** (same principle — never delete). Opened in `mode=ro` to avoid lock contention.
 - **sync()**: Auto-detects both sources (`~/.codeium/windsurf/cascade/*.pb` + `~/.local/share/devin/cli/sessions.db` on Linux/macOS; `%USERPROFILE%\.codeium\windsurf\cascade\*.pb` + `%APPDATA%\devin\cli\sessions.db` on Windows). Missing source = silent skip. Dispatches to `_sync_cascade()` + `_sync_devin_local()`.
 
 ### `search.py` — Search Engine
 
 - **Query type**: FTS5 full-text (BM25 ranking)
 - **Tables searched**: `rounds_fts`, `steps_fts`, `checkpoints_fts`, `tool_calls_fts` (all by default, or restrict via `source_table`)
-- **Filters**: `project` (exact + prefix match), `date_from`/`date_to` (on `created_at`), `source_table` (rounds/steps/checkpoints/tool_calls), `source_type` (cascade/devin_local)
+- **Filters**: `project` (exact + path-prefix match across `project_path` and every `workspace_dirs` entry), `date_from`/`date_to` (on `created_at`), `source_table` (rounds/steps/checkpoints/tool_calls), `source_type` (cascade/devin_local)
 - **Snippets**: FTS5 `snippet()` with `>>>match<<<` markers, 20-word window
 - **Query escaping**: Tokens wrapped in double quotes to prevent FTS5 syntax injection; `AND`/`OR`/`NOT` preserved
 - **Deduplication**: `search_conversations()` returns one result per conversation (best match)
@@ -172,7 +175,7 @@
 - **Subcommands**:
   - `dcr sync` — Sync database with **both** cascade `.pb` files and devin_local `sessions.db` (incremental, archives stale conversations — never deletes)
   - `dcr search <query>` — Full-text search with `-p/--project`, `-s/--source` (rounds/steps/checkpoints/tool_calls), `--source-type` (cascade/devin_local), `-l/--limit`, `--date-from/--date-to` filters
-  - `dcr list` — List conversations with `-l/--limit`, `-p/--project` (exact or prefix match), `--source-type` (cascade/devin_local), `--no-sync`, shows `source_type` column
+  - `dcr list` — List conversations with `-l/--limit`, `-p/--project` (exact or path-prefix match across all workspace dirs), `--source-type` (cascade/devin_local), `--kind` (cascade/desktop/cli/acp), `--origin` (exact `x-dcr-session-origin`), `--no-sync`, shows `source_type` column
   - `dcr show <cascade_id>` — Show conversation details (supports UUID prefix, slug, or numeric DB id). Displays thinking/tool_calls enrichment flags (`{T}`, `{C}`), tool calls summary. `--full-tree` shows lateral branches (`on_main_chain=0`); default = main chain only.
   - `dcr export <cascade_id>` — Export conversation as structured markdown (rounds → steps with full content, thinking in collapsible `<details>`, tool calls with arguments, checkpoints). Supports `-o/--output`, `--full-tree`, UUID prefix, slug, or numeric DB id.
   - `dcr status` — Database statistics (per-source breakdown: cascade vs devin_local, tool_call_count)
@@ -193,7 +196,7 @@
   - `render_overview_html(convs, *, with_refresh_button=False) -> str` — fragment HTML (stats + tableau + script de tri, bouton Refresh + JS fetch + drawer si `with_refresh_button=True`)
   - `render_overview_page(convs, *, with_refresh_button=False, title=...) -> str` — document HTML complet encapsulant le fragment
 - **Mode statique** (`dcr html`, `with_refresh_button=False`) : tableau + script de tri uniquement
-- **Mode interactif** (`dcr serve`, `with_refresh_button=True`) : tableau + bouton Refresh (fetch `/api/conversations` + re-render `<tbody>`) + drawer latéral (clic ligne → fetch `/api/conversation/<id>/summary` → render panneau, Échap/overlay ferme, clic autre ligne = remplacement)
+- **Mode interactif** (`dcr serve`, `with_refresh_button=True`) : tableau + bouton Refresh (fetch `/api/conversations` + re-render `<tbody>`) + filtres client-side Type (`tous/desktop/cli/acp/cascade`), Projet (dossiers distincts connus, match exact/path-prefix sur les workspace dirs) et Origin + drawer latéral (clic ligne → fetch `/api/conversation/<id>/summary` → render panneau, Échap/overlay ferme, clic autre ligne = remplacement)
 - **Sécurité** : échappement HTML systématique (`html.escape` côté Python, `_esc` côté JS) sur tous les champs dynamiques
 
 ### `serve.py` — Local HTTP Server (ADR-0010)
@@ -203,7 +206,7 @@
 - **Stack**: stdlib uniquement (`http.server.ThreadingHTTPServer` + `BaseHTTPRequestHandler` + `urllib.parse` + `re`), zéro nouvelle dépendance.
 - **Endpoints**:
   - `GET /` — page HTML complète (sync + re-render à chaque requête via `render_overview_page` avec `with_refresh_button=True`)
-  - `GET /api/conversations` — JSON : déclenche `Indexer.sync()` (sous `threading.Lock` anti-double-sync) puis renvoie `{"conversations": [...], "sync_info": {...}, "generated_at": "..."}`
+  - `GET /api/conversations` — JSON : déclenche `Indexer.sync()` (sous `threading.Lock` anti-double-sync) puis renvoie `{"conversations": [...], "sync_info": {...}, "filters": {...}, "generated_at": "..."}`. Query params optionnels : `kind` (`desktop`/`cli`/`acp`/`cascade`), `project` (exact/path-prefix sur tous les workspace dirs), `origin` (exact)
   - `GET /api/conversation/<id>/summary` — JSON : `{"conversation": {métadonnées}, "last_checkpoint": {...}|None}` (read-only, pas de sync, pas de lock). 400 sur id non-entier, 404 si absent.
 - **Sécurité** (ADR-0010) : bind `127.0.0.1` par défaut. `validate_host` refuse toute adresse non-loopback (hors `127.0.0.0/8` et `::1`) sans flag `--allow-network` explicite + warning. Les conversations peuvent contenir du code projet/secrets.
 - **Primitive partagée** : `Indexer.get_conversation_summary(db_id)` (lue par l'endpoint summary) est une primitive réutilisable — le futur `dcr export --mode summary` (ADR-0009 pending) pourra la réutiliser.
@@ -211,7 +214,7 @@
 ### `server.py` — MCP Server (Rejected)
 
 - **Status**: Rejected — see [ADR-0004](decisions/0004-cli-over-mcp.md)
-- **Rationale**: MCP server imposes permanent token cost (~3-5K tokens/turn) for tools used occasionally. CLI (`dcr`) already complete with 12 subcommands and 292 tests. 0/9 decision criteria favor MCP for this use case.
+- **Rationale**: MCP server imposes permanent token cost (~3-5K tokens/turn) for tools used occasionally. CLI (`dcr`) already complete with 12 subcommands and 309 tests. 0/9 decision criteria favor MCP for this use case.
 - **Integration path**: DCR integrates with Cascade via CLI calls (`run_command`) and optionally via a dedicated skill. No MCP configuration needed.
 
 ### `pack.py` — Pack/Unpack Transfer + Backup/Restore (ADR-0012 + ADR-0013)
@@ -232,7 +235,7 @@
 
 1. **On `dcr sync`**: Scan **both** sources:
    - **Cascade**: `~/.codeium/windsurf/cascade/*.pb` → decrypt → parse → index (incremental on mtime+size). Missing `.pb` → archive (archived=1, never delete). (Parser enrichment — thinking/tool_calls — deferred to Phase 1B; current parser extracts `content_text` only.)
-   - **Devin Local**: `~/.local/share/devin/cli/sessions.db` (Linux/macOS) or `%APPDATA%\devin\cli\sessions.db` (Windows), read-only → read sessions + **all** `message_nodes` (full tree, `json.loads(chat_message)` per node) → compute `on_main_chain` via tip→root walk → index (incremental on `last_activity_at` + `MAX(message_nodes.created_at)` + node count — `last_activity_at` alone misses backdated node batches). Compaction nodes → `checkpoints`. Missing sessions → archive (never delete).
+   - **Devin Local**: `~/.local/share/devin/cli/sessions.db` (Linux/macOS) or `%APPDATA%\devin\cli\sessions.db` (Windows), read-only → read sessions + **all** `message_nodes` (full tree, `json.loads(chat_message)` per node) → compute `on_main_chain` via tip→root walk + classify `session_kind` (self-tag → Desktop marker → CLI marker → ACP fallback) + capture `session_origin`/`workspace_dirs` → index (incremental on `last_activity_at` + `MAX(message_nodes.created_at)` + node count + NULL kind/workspace backfill). Compaction nodes → `checkpoints`. Missing sessions → archive (never delete).
 2. **On `dcr search`**: Auto-sync (indexes new/modified, archives stale) → FTS5 query across rounds/steps/checkpoints → ranked results with snippets
 3. **On `dcr show`**: Fetch conversation from SQLite → display metadata, rounds, steps, checkpoints
 4. **On `dcr html`**: Auto-sync → generate sortable HTML table of all conversations (via `html_render.render_overview_page`)

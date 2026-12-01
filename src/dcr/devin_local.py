@@ -144,21 +144,33 @@ class DevinLocalReader:
 
     # --- Reading ---
 
+    def _has_column(self, table: str, column: str) -> bool:
+        """Return True when ``table`` has ``column`` in the source schema."""
+        try:
+            cur = self.conn.execute(f"PRAGMA table_info({table})")
+            return any(row[1] == column for row in cur.fetchall())
+        except sqlite3.OperationalError:
+            return False
+
+    def _sessions_select_sql(self, where: str = "", order: str = "") -> str:
+        """Build the sessions SELECT, tolerating older schemas without workspace_dirs."""
+        workspace_expr = "workspace_dirs" if self._has_column("sessions", "workspace_dirs") else "NULL AS workspace_dirs"
+        return f"""SELECT id, title, model, agent_mode, working_directory,
+                      created_at, last_activity_at, main_chain_id, metadata,
+                      {workspace_expr}
+               FROM sessions {where} {order}"""
+
     def list_sessions(self) -> list[dict[str, Any]]:
         """List all sessions with their metadata.
 
         Returns:
             List of dicts with keys: id, title, model, agent_mode,
-            working_directory, created_at, last_activity_at, main_chain_id,
-            metadata (parsed JSON dict).
+            working_directory, workspace_dirs, created_at, last_activity_at,
+            main_chain_id, metadata (parsed JSON dict).
         """
-        cur = self.conn.execute(
-            """SELECT id, title, model, agent_mode, working_directory,
-                      created_at, last_activity_at, main_chain_id, metadata
-               FROM sessions ORDER BY last_activity_at ASC"""
-        )
+        cur = self.conn.execute(self._sessions_select_sql(order="ORDER BY last_activity_at ASC"))
         rows: list[dict[str, Any]] = []
-        for sid, title, model, mode, wd, created, activity, mc_id, meta in cur.fetchall():
+        for sid, title, model, mode, wd, created, activity, mc_id, meta, workspace_dirs in cur.fetchall():
             rows.append(
                 {
                     "id": sid,
@@ -166,6 +178,7 @@ class DevinLocalReader:
                     "model": model,
                     "agent_mode": mode,
                     "working_directory": wd,
+                    "workspace_dirs": _parse_workspace_dirs(workspace_dirs, wd),
                     "created_at": created,
                     "last_activity_at": activity,
                     "main_chain_id": mc_id,
@@ -191,16 +204,17 @@ class DevinLocalReader:
             the session does not exist.
         """
         cur = self.conn.execute(
-            """SELECT id, title, model, agent_mode, working_directory,
-                      created_at, last_activity_at, main_chain_id, metadata
-               FROM sessions WHERE id = ?""",
+            self._sessions_select_sql(where="WHERE id = ?"),
             (session_id,),
         )
         row = cur.fetchone()
         if row is None:
             return None
-        sid, title, model, mode, wd, created, activity, mc_id, meta = row
+        sid, title, model, mode, wd, created, activity, mc_id, meta, workspace_dirs_raw = row
         meta_dict = _safe_json(meta)
+        client_meta = meta_dict.get("client_meta")
+        if not isinstance(client_meta, dict):
+            client_meta = {}
 
         # Fetch all nodes ordered by created_at ASC, node_id ASC.
         # Verified: node_id alone is NOT chronological (3705 inversions on a
@@ -221,6 +235,8 @@ class DevinLocalReader:
 
         steps: list[StepInfo] = []
         checkpoints: list[CheckpointInfo] = []
+        first_system_content: str | None = None
+        has_cli_marker = False
         for idx, (nid, pid, cm, ts, md) in enumerate(node_rows):
             cm_dict = _safe_json(cm)
             md_dict = _safe_json(md)
@@ -250,6 +266,14 @@ class DevinLocalReader:
 
             # Compaction checkpoint: metadata.extensions["compact/prior_node_ids"]
             ext = md_dict.get("extensions") or {}
+            if role == "system" and first_system_content is None:
+                first_system_content = content
+            if role == "user":
+                chat_meta = cm_dict.get("metadata") or {}
+                chat_ext = chat_meta.get("extensions") or {}
+                if ("chisel/client-message-id" in ext
+                        or "chisel/client-message-id" in chat_ext):
+                    has_cli_marker = True
             prior_ids = ext.get("compact/prior_node_ids")
             if prior_ids:
                 checkpoints.append(
@@ -263,6 +287,15 @@ class DevinLocalReader:
                     )
                 )
 
+        session_kind = _detect_session_kind(
+            client_meta=client_meta,
+            first_system_content=first_system_content,
+            has_cli_marker=has_cli_marker,
+        )
+        session_origin = client_meta.get("x-dcr-session-origin")
+        if not isinstance(session_origin, str) or not session_origin:
+            session_origin = None
+
         traj = TrajectoryInfo(
             trajectory_id=sid,
             cascade_id=sid,  # universal ID column
@@ -274,6 +307,9 @@ class DevinLocalReader:
             agent_mode=mode,
             credit_cost=_extract_cost(meta_dict, "total_credit_cost"),
             acu_cost=_extract_cost(meta_dict, "total_acu_cost"),
+            session_kind=session_kind,
+            session_origin=session_origin,
+            workspace_dirs=_parse_workspace_dirs(workspace_dirs_raw, wd),
             # Authoritative session-level timestamps/title from sessions.db.
             created_at_override=float(created) if created is not None else None,
             updated_at_override=float(activity) if activity is not None else None,
@@ -320,6 +356,65 @@ def _extract_thinking(thinking: Any) -> str | None:
         text = thinking.get("thinking")
         return text if isinstance(text, str) and text else None
     return None
+
+
+def _detect_session_kind(
+    *,
+    client_meta: dict[str, Any],
+    first_system_content: str | None,
+    has_cli_marker: bool,
+) -> str:
+    """Classify a Devin Local session as desktop, cli, or acp.
+
+    Priority order (established by session 1096 / outrageous-jester):
+    explicit ``client_meta["x-dcr-session-kind"]``, then the Desktop marker in
+    the first system node, then the CLI ``chisel/client-message-id`` extension
+    on user nodes, then the ACP fallback.
+    """
+    tagged = client_meta.get("x-dcr-session-kind")
+    if isinstance(tagged, str) and tagged:
+        return tagged
+    if first_system_content and "inside Devin Desktop" in first_system_content:
+        return "desktop"
+    if has_cli_marker:
+        return "cli"
+    return "acp"
+
+
+def _parse_workspace_dirs(raw: Any, working_directory: str | None = None) -> list[str]:
+    """Parse ``sessions.workspace_dirs`` into a clean list of directories.
+
+    The source column is TEXT. Current Devin Local builds store a JSON array,
+    but the parser deliberately accepts a bare string or newline-separated
+    legacy value. ``working_directory`` is used only as the fallback when no
+    usable workspace_dirs value exists, per the session-1096 convention.
+    """
+    values: list[str] = []
+    if raw:
+        parsed: Any = raw
+        if isinstance(raw, str):
+            stripped = raw.strip()
+            if stripped.startswith("["):
+                try:
+                    parsed = json.loads(stripped)
+                except json.JSONDecodeError:
+                    parsed = stripped
+            else:
+                parsed = stripped
+        if isinstance(parsed, list):
+            candidates = parsed
+        elif isinstance(parsed, str):
+            candidates = parsed.splitlines() if "\n" in parsed else [parsed]
+        else:
+            candidates = []
+        for item in candidates:
+            if isinstance(item, str) and item.strip():
+                values.append(item.strip())
+    if not values and working_directory:
+        values = [working_directory]
+
+    # Deduplicate while preserving order.
+    return list(dict.fromkeys(values))
 
 
 def _extract_cost(meta: dict[str, Any], key: str) -> float | None:

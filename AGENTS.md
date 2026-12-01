@@ -67,7 +67,8 @@ python -m venv .venv
 │   ├── test_search.py
 │   ├── test_cli.py
 │   ├── test_serve.py      # dcr serve HTTP server tests
-│   └── test_pack.py       # dcr pack/unpack transfer tests
+│   ├── test_pack.py       # dcr pack/unpack transfer tests
+│   └── test_session_filters.py  # session kind/origin/workspace filters
 └── artifacts/             # Decrypted/exported files (gitignored)
 ```
 

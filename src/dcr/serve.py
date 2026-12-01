@@ -25,7 +25,7 @@ import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 
 from dcr.html_render import render_overview_page
 from dcr.indexer import Indexer
@@ -71,7 +71,13 @@ def validate_host(host: str, allow_network: bool) -> None:
     )
 
 
-def _sync_and_list(db_path: Path | str | None) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+def _sync_and_list(
+    db_path: Path | str | None,
+    *,
+    project: str | None = None,
+    kind: str | None = None,
+    origin: str | None = None,
+) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """Open an Indexer, sync, and return the conversation list + sync info.
 
     Returns:
@@ -82,7 +88,7 @@ def _sync_and_list(db_path: Path | str | None) -> tuple[list[dict[str, Any]], di
     try:
         idx.init_schema()
         sync_info = idx.sync()
-        convs = idx.list_conversations(limit=500)
+        convs = idx.list_conversations(limit=500, project=project, kind=kind, origin=origin)
     finally:
         idx.close()
     # Trim sync_info to JSON-friendly aggregate counts (drop the nested
@@ -162,12 +168,18 @@ def make_handler(db_path: Path | str | None) -> type[BaseHTTPRequestHandler]:
         # --- Routing ---
 
         def do_GET(self) -> None:  # noqa: N802 - stdlib API
-            path = urlparse(self.path).path
+            parsed = urlparse(self.path)
+            path = parsed.path
+            query = parse_qs(parsed.query)
+            filters = {
+                key: query.get(key, [None])[0] or None
+                for key in ("project", "kind", "origin")
+            }
             if path == "/":
                 self._handle_root()
                 return
             if path == "/api/conversations":
-                self._handle_api_conversations()
+                self._handle_api_conversations(filters)
                 return
             m = _SUMMARY_PATH_RE.fullmatch(path)
             if m is not None:
@@ -196,17 +208,18 @@ def make_handler(db_path: Path | str | None) -> type[BaseHTTPRequestHandler]:
             page = render_overview_page(convs, with_refresh_button=True)
             self._send_html(200, page)
 
-        def _handle_api_conversations(self) -> None:
+        def _handle_api_conversations(self, filters: dict[str, str | None]) -> None:
             """Sync + list conversations under the concurrency lock."""
             try:
                 with self._api_lock:
-                    convs, sync_info = _sync_and_list(self._db_path)
+                    convs, sync_info = _sync_and_list(self._db_path, **filters)
             except Exception as exc:  # pragma: no cover - defensive
                 self._send_json(500, {"error": str(exc)})
                 return
             payload = {
                 "conversations": convs,
                 "sync_info": sync_info,
+                "filters": {k: v for k, v in filters.items() if v},
                 "generated_at": datetime.datetime.now().strftime("%Y-%m-%d %H:%M"),
             }
             self._send_json(200, payload)
