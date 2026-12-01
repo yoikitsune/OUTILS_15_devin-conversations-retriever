@@ -287,6 +287,35 @@ def test_sync_devin_local_detects_nodes_without_activity_bump(
     assert len(conv["steps"]) == 8
 
 
+def test_sync_devin_local_stable_after_node_beyond_activity(
+    indexer: Indexer, synthetic_devin_db: Path
+):
+    """Regression: a node newer than last_activity_at must not cause a
+    perpetual reindex. sessions.updated_at mirrors last_activity_at, so
+    comparing MAX(created_at) to it loops forever — the watermark must be
+    MAX(steps.timestamp) actually indexed."""
+    indexer._sync_devin_local(synthetic_devin_db)
+    # Node created AFTER last_activity_at (1785000100), activity not bumped.
+    conn = sqlite3.connect(str(synthetic_devin_db))
+    conn.execute(
+        """INSERT INTO message_nodes (session_id, node_id, parent_node_id,
+           chat_message, created_at, metadata)
+           VALUES ('test-slug', 7, 6, ?, 1785000200, ?)""",
+        (
+            json.dumps({"role": "system", "content": "post-activity node"}),
+            json.dumps({}),
+        ),
+    )
+    conn.commit()
+    conn.close()
+    result = indexer._sync_devin_local(synthetic_devin_db)
+    assert result["updated"] == 1
+    # Second sync must be a no-op — this is what the buggy version failed.
+    result = indexer._sync_devin_local(synthetic_devin_db)
+    assert result["updated"] == 0
+    assert result["unchanged"] == 1
+
+
 def test_sync_devin_local_archives_deleted(indexer: Indexer, synthetic_devin_db: Path):
     """_sync_devin_local archives sessions no longer in sessions.db (never deletes)."""
     indexer._sync_devin_local(synthetic_devin_db)

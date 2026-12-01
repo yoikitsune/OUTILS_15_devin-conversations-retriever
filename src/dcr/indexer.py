@@ -755,8 +755,9 @@ class Indexer:
 
         - ``sessions.last_activity_at`` is newer than the indexed
           ``updated_at`` (covers title/metadata changes),
-        - ``MAX(message_nodes.created_at)`` is newer than ``updated_at``
-          (covers nodes appended after the last recorded activity),
+        - ``MAX(message_nodes.created_at)`` is newer than the max
+          ``steps.timestamp`` actually indexed (watermark — covers nodes
+          appended after the last recorded activity),
         - the ``message_nodes`` row count differs from the indexed
           ``step_count`` (covers same-second appends and backdated
           batch inserts — ``last_activity_at`` is NOT bumped by all
@@ -788,18 +789,24 @@ class Indexer:
         failed = 0
         errors: list[str] = []
 
-        # Map indexed Devin Local session id → (updated_at, step_count) for
-        # the incremental check. ADR-0012: imported conversations
-        # (imported=1) are excluded — they have no row in sessions.db and
-        # must not be re-synced or archived. conversations.step_count is
-        # maintained by index_trajectory and equals the number of
-        # message_nodes rows read for the session.
+        # Map indexed Devin Local session id → (updated_at, step_count,
+        # max_step_ts) for the incremental check. max_step_ts is
+        # MAX(steps.timestamp) — the newest node created_at actually
+        # indexed — used as watermark because sessions.updated_at only
+        # mirrors last_activity_at, which does NOT advance on every
+        # message_nodes write. ADR-0012: imported conversations
+        # (imported=1) are excluded — they have no row in sessions.db
+        # and must not be re-synced or archived.
         cur = self.conn.execute(
-            "SELECT cascade_id, updated_at, step_count FROM conversations "
-            "WHERE source_type = 'devin_local' AND imported = 0"
+            """SELECT c.cascade_id, c.updated_at, c.step_count, MAX(s.timestamp)
+               FROM conversations c
+               LEFT JOIN steps s ON s.conversation_id = c.id
+               WHERE c.source_type = 'devin_local' AND c.imported = 0
+               GROUP BY c.cascade_id"""
         )
-        indexed: dict[str, tuple[float, int]] = {
-            row[0]: (row[1] or 0.0, row[2] or 0) for row in cur.fetchall()
+        indexed: dict[str, tuple[float, int, float]] = {
+            row[0]: (row[1] or 0.0, row[2] or 0, row[3] or 0.0)
+            for row in cur.fetchall()
         }
 
         try:
@@ -839,13 +846,13 @@ class Indexer:
                 last_activity = float(s["last_activity_at"]) if s["last_activity_at"] else 0.0
                 prev = indexed.get(sid)
                 if prev is not None:
-                    prev_updated, prev_steps = prev
+                    prev_updated, prev_steps, prev_max_ts = prev
                     if node_stats is not None:
                         max_node_ts, node_count = node_stats.get(sid, (0.0, 0))
                     else:
                         max_node_ts, node_count = 0.0, prev_steps
                     if (last_activity <= prev_updated
-                            and max_node_ts <= prev_updated
+                            and max_node_ts <= prev_max_ts
                             and node_count == prev_steps):
                         unchanged += 1
                         continue
