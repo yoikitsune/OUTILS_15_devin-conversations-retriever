@@ -8,6 +8,7 @@ See docs/architecture.md for schema design.
 
 from __future__ import annotations
 
+import logging
 import os
 import sqlite3
 import sys
@@ -16,6 +17,8 @@ from pathlib import Path
 from typing import Any
 
 from dcr.parser import TrajectoryInfo
+
+logger = logging.getLogger(__name__)
 
 if sys.platform == "win32":
     # Windows: use %LOCALAPPDATA%\dcr\ (conventional local app data location).
@@ -748,8 +751,17 @@ class Indexer:
     def _sync_devin_local(self, db_path: Path | str | None = None) -> dict[str, Any]:
         """Sync Devin Local sessions from ``sessions.db``.
 
-        Incremental on ``sessions.last_activity_at``: a session is re-indexed
-        when its ``last_activity_at`` is newer than the indexed ``updated_at``.
+        Incremental change detection — a session is re-indexed when ANY of:
+
+        - ``sessions.last_activity_at`` is newer than the indexed
+          ``updated_at`` (covers title/metadata changes),
+        - ``MAX(message_nodes.created_at)`` is newer than ``updated_at``
+          (covers nodes appended after the last recorded activity),
+        - the ``message_nodes`` row count differs from the indexed
+          ``step_count`` (covers same-second appends and backdated
+          batch inserts — ``last_activity_at`` is NOT bumped by all
+          ``message_nodes`` writes, e.g. compaction/forest rewrites).
+
         Sessions absent from ``sessions.db`` are archived (never deleted).
 
         The source DB is opened read-only (``mode=ro``).
@@ -776,15 +788,19 @@ class Indexer:
         failed = 0
         errors: list[str] = []
 
-        # Map indexed Devin Local session id → updated_at for incremental check.
-        # ADR-0012: imported conversations (imported=1) are excluded from the
-        # incremental map — they have no row in sessions.db and must not be
-        # re-synced or archived.
+        # Map indexed Devin Local session id → (updated_at, step_count) for
+        # the incremental check. ADR-0012: imported conversations
+        # (imported=1) are excluded — they have no row in sessions.db and
+        # must not be re-synced or archived. conversations.step_count is
+        # maintained by index_trajectory and equals the number of
+        # message_nodes rows read for the session.
         cur = self.conn.execute(
-            "SELECT cascade_id, updated_at FROM conversations "
+            "SELECT cascade_id, updated_at, step_count FROM conversations "
             "WHERE source_type = 'devin_local' AND imported = 0"
         )
-        indexed: dict[str, float] = {row[0]: row[1] for row in cur.fetchall()}
+        indexed: dict[str, tuple[float, int]] = {
+            row[0]: (row[1] or 0.0, row[2] or 0) for row in cur.fetchall()
+        }
 
         try:
             reader = DevinLocalReader(db_path)
@@ -794,6 +810,27 @@ class Indexer:
             return {"new": 0, "updated": 0, "unchanged": 0, "archived": 0,
                     "failed": 0, "errors": [f"devin_local: {exc}"]}
 
+        # Per-session node stats: last node timestamp + row count.
+        # One grouped scan — needed because sessions.last_activity_at
+        # is not bumped by every message_nodes write. Isolated in its
+        # own try: a sessions.db without message_nodes must not abort
+        # the sync (archival of stale sessions must still run).
+        node_stats: dict[str, tuple[float, int]] | None = {}
+        try:
+            node_stats = {
+                row[0]: (float(row[1] or 0), row[2])
+                for row in reader.conn.execute(
+                    "SELECT session_id, MAX(created_at), COUNT(*) "
+                    "FROM message_nodes GROUP BY session_id"
+                )
+            }
+        except sqlite3.OperationalError:
+            node_stats = None
+            logger.warning(
+                "devin_local: message_nodes stats unavailable — "
+                "falling back to last_activity_at-only incremental check"
+            )
+
         try:
             seen_ids: set[str] = set()
             for s in sessions:
@@ -801,9 +838,17 @@ class Indexer:
                 seen_ids.add(sid)
                 last_activity = float(s["last_activity_at"]) if s["last_activity_at"] else 0.0
                 prev = indexed.get(sid)
-                if prev is not None and last_activity <= (prev or 0):
-                    unchanged += 1
-                    continue
+                if prev is not None:
+                    prev_updated, prev_steps = prev
+                    if node_stats is not None:
+                        max_node_ts, node_count = node_stats.get(sid, (0.0, 0))
+                    else:
+                        max_node_ts, node_count = 0.0, prev_steps
+                    if (last_activity <= prev_updated
+                            and max_node_ts <= prev_updated
+                            and node_count == prev_steps):
+                        unchanged += 1
+                        continue
                 try:
                     traj = reader.read_session(sid)
                     if traj is None:

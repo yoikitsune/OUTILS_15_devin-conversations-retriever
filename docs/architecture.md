@@ -120,7 +120,7 @@
 - **Status**: Completed (M8 / Phase 1A.1)
 - **Input**: `~/.local/share/devin/cli/sessions.db` (Linux/macOS) or `%APPDATA%\devin\cli\sessions.db` (Windows) — opened in `mode=ro`
 - **Output**: List of `TrajectoryInfo` (reuses existing dataclasses from `parser.py`)
-- **Schema**: Devin Local uses `refinery` migrations (16 versions, additive). Tables: `sessions`, `message_nodes` (forest with compaction), `tool_call_state` (533 rows), `prompt_history`.
+- **Schema**: Devin Local uses `refinery` migrations (21 versions as of 2026-12-01, additive). Tables read by dcr: `sessions`, `message_nodes` (forest with compaction). Other tables present: `tool_call_state` (+ `source_node_ids` since v18), `prompt_history`, `app_state`, `rendered_commits`, `subagent_heads` (v17), `live_row_times` (v20), `session_window_tools` (v21), `message_search` FTS5 (v19, internal to Devin — not read by dcr).
 - **Critical**: `message_nodes` has NO SQL columns `role`/`content`/`thinking`/`tool_calls` — those are **keys inside the `chat_message` JSON string**. SQL columns are: `row_id, session_id, node_id, parent_node_id, chat_message (JSON), created_at, metadata (JSON)`. `devin_local.py` must `json.loads(chat_message)` per node.
 - **Mapping** (see ADR-0005 for full table):
   - `sessions.id` (slug) → `cascade_id` (universal ID)
@@ -134,7 +134,8 @@
   - `metadata.extensions["compact/prior_node_ids"]` → `checkpoints` (session_summary = compaction node's content)
   - `sessions.metadata.total_credit_cost` → `credit_cost`; `sessions.metadata.total_acu_cost` → `acu_cost` (NO token_input/output/cached — they don't exist at session level)
 - **Full-tree rationale**: 62 % of nodes are lateral branches (regenerations, edited prompts) — valuable signal for `cascade-self-config` diagnosis. `on_main_chain` flag keeps default `dcr show` lean; `dcr show --full-tree` (Phase 2.5) surfaces branches.
-- **Schema versioning**: reads `refinery_schema_history` — warns on unknown versions, degrades gracefully (additive schema). `KNOWN_SCHEMA_VERSION = 16`. See ADR-0006 for compatibility strategy, `scripts/check_devin_schema.py` for deep checks, `tests/test_schema_compat.py` for CI tripwire.
+- **Schema versioning**: reads `refinery_schema_history` — warns on unknown versions, degrades gracefully (additive schema). `KNOWN_SCHEMA_VERSION = 21` (verified 2026-12-01 — migrations 17–21 are `subagent_heads`, `tool_call_state_source_nodes`, `add_message_search`, `live_row_times`, `window_tools`; all additive, none affect columns read by dcr). See ADR-0006 for compatibility strategy, `scripts/check_devin_schema.py` for deep checks, `tests/test_schema_compat.py` for CI tripwire.
+- **Skill observability (known blind spot)**: model-invoked skills are visible — `chat_message.tool_calls` entries with `name="skill"` and `arguments={"skill": "<name>"}`, plus a tool-result node containing `<skill name="..." status="running">`. **Slash-invoked skills leave no trace in `sessions.db`**: the injected content is not stored in `chat_message`, there is no dedicated column/table/metadata extension (only `agent-ext/skills-loaded`, the *catalog* of available skills, exists), and `prompt_history` stores no `/...` commands. Devin Desktop emits `skill-invoked`/`skill-activated` telemetry events but only to an ephemeral spool (`skill_events_spool.jsonl`, drained off-box) — not persisted locally. ATIF `transcripts/*.json` show the same limitation (tool calls only).
 
 ### `indexer.py` — SQLite + FTS5 Indexing (unified schema — ADR-0005)
 
@@ -150,7 +151,7 @@
 - **Indexes**: cascade_id, project_path, created_at, archived, source_type, conversation_id (rounds/steps/checkpoints)
 - **Migrations**: `MIGRATION_SQL` list — `ALTER TABLE` statements run after `SCHEMA_SQL`, with `try/except` for idempotency. ADR-0005 columns added here (source_type, agent_mode, credit_cost, acu_cost, role, thinking, tool_calls_json, tool_call_id, node_id, parent_node_id, on_main_chain).
 - **Indexing strategy — Cascade**: Incremental — skip files where mtime + size match existing record. Conversations whose `.pb` file no longer exists are **archived** (archived=1), never deleted. (Cascade parser enrichment deferred to Phase 1B — see ADR-0005 D5.)
-- **Indexing strategy — Devin Local**: Incremental on `sessions.last_activity_at`. **Full-tree** indexing (all `message_nodes`, not just main chain). Sessions absent from `sessions.db` are **archived** (same principle — never delete). Opened in `mode=ro` to avoid lock contention.
+- **Indexing strategy — Devin Local**: Incremental on three signals (see `_sync_devin_local`): `sessions.last_activity_at` (title/metadata changes), `MAX(message_nodes.created_at)` (nodes newer than last recorded activity), and `message_nodes` row count vs indexed `step_count` (same-second appends and backdated batch inserts — `last_activity_at` is NOT bumped by every `message_nodes` write, e.g. compaction/forest rewrites; verified 2026-12-01, see B10 in progress.md). **Full-tree** indexing (all `message_nodes`, not just main chain). Sessions absent from `sessions.db` are **archived** (same principle — never delete). Opened in `mode=ro` to avoid lock contention.
 - **sync()**: Auto-detects both sources (`~/.codeium/windsurf/cascade/*.pb` + `~/.local/share/devin/cli/sessions.db` on Linux/macOS; `%USERPROFILE%\.codeium\windsurf\cascade\*.pb` + `%APPDATA%\devin\cli\sessions.db` on Windows). Missing source = silent skip. Dispatches to `_sync_cascade()` + `_sync_devin_local()`.
 
 ### `search.py` — Search Engine
@@ -231,7 +232,7 @@
 
 1. **On `dcr sync`**: Scan **both** sources:
    - **Cascade**: `~/.codeium/windsurf/cascade/*.pb` → decrypt → parse → index (incremental on mtime+size). Missing `.pb` → archive (archived=1, never delete). (Parser enrichment — thinking/tool_calls — deferred to Phase 1B; current parser extracts `content_text` only.)
-   - **Devin Local**: `~/.local/share/devin/cli/sessions.db` (Linux/macOS) or `%APPDATA%\devin\cli\sessions.db` (Windows), read-only → read sessions + **all** `message_nodes` (full tree, `json.loads(chat_message)` per node) → compute `on_main_chain` via tip→root walk → index (incremental on `last_activity_at`). Compaction nodes → `checkpoints`. Missing sessions → archive (never delete).
+   - **Devin Local**: `~/.local/share/devin/cli/sessions.db` (Linux/macOS) or `%APPDATA%\devin\cli\sessions.db` (Windows), read-only → read sessions + **all** `message_nodes` (full tree, `json.loads(chat_message)` per node) → compute `on_main_chain` via tip→root walk → index (incremental on `last_activity_at` + `MAX(message_nodes.created_at)` + node count — `last_activity_at` alone misses backdated node batches). Compaction nodes → `checkpoints`. Missing sessions → archive (never delete).
 2. **On `dcr search`**: Auto-sync (indexes new/modified, archives stale) → FTS5 query across rounds/steps/checkpoints → ranked results with snippets
 3. **On `dcr show`**: Fetch conversation from SQLite → display metadata, rounds, steps, checkpoints
 4. **On `dcr html`**: Auto-sync → generate sortable HTML table of all conversations (via `html_render.render_overview_page`)

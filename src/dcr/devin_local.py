@@ -24,8 +24,11 @@ Key design points (see ADR-0005 for full rationale):
 - **Schema version**: `refinery_schema_history` is read to detect schema
   evolution. The schema is additive, so unknown columns are ignored.
 
-Verified 2026-07-31 against the real `sessions.db` (104 sessions, 6575
-message_nodes, schema version 16).
+Verified 2026-12-01 against the real `sessions.db` (877+ sessions,
+schema version 21 — migrations 17-21 add `subagent_heads`,
+`tool_call_state.source_node_ids`, the internal `message_search` FTS5,
+`live_row_times`, and `session_window_tools`; all additive, none read
+by dcr).
 """
 
 from __future__ import annotations
@@ -50,7 +53,7 @@ else:
 
 # Known Devin Local schema version (refinery). Higher versions are tolerated
 # (additive migrations) with a warning — see ADR-0005 D4.
-KNOWN_SCHEMA_VERSION = 16
+KNOWN_SCHEMA_VERSION = 21
 
 # Role → variant_field mapping (mirrors Cascade variant numbers so the
 # existing CLI/search code, which keys off variant_field, works unchanged).

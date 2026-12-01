@@ -260,6 +260,33 @@ def test_sync_devin_local_detects_updated(indexer: Indexer, synthetic_devin_db: 
     assert conv["title"] == "Updated Title"
 
 
+def test_sync_devin_local_detects_nodes_without_activity_bump(
+    indexer: Indexer, synthetic_devin_db: Path
+):
+    """_sync_devin_local re-indexes when message_nodes grow without
+    last_activity_at changing (compaction/forest rewrites observed in the
+    real sessions.db — e.g. right-marquis lost 1396 nodes)."""
+    indexer._sync_devin_local(synthetic_devin_db)
+    # Insert a backdated node: created_at stays below last_activity_at
+    # (1785000100), so only the node count signals the change.
+    conn = sqlite3.connect(str(synthetic_devin_db))
+    conn.execute(
+        """INSERT INTO message_nodes (session_id, node_id, parent_node_id,
+           chat_message, created_at, metadata)
+           VALUES ('test-slug', 7, 6, ?, 1785000007, ?)""",
+        (
+            json.dumps({"role": "system", "content": "late injected node"}),
+            json.dumps({}),
+        ),
+    )
+    conn.commit()
+    conn.close()
+    result = indexer._sync_devin_local(synthetic_devin_db)
+    assert result["updated"] == 1
+    conv = indexer.get_conversation("test-slug")
+    assert len(conv["steps"]) == 8
+
+
 def test_sync_devin_local_archives_deleted(indexer: Indexer, synthetic_devin_db: Path):
     """_sync_devin_local archives sessions no longer in sessions.db (never deletes)."""
     indexer._sync_devin_local(synthetic_devin_db)
