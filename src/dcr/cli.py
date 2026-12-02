@@ -885,6 +885,7 @@ def cmd_serve(args: argparse.Namespace) -> int:
     import webbrowser
 
     from dcr.serve import build_initial_page, create_server, validate_host
+    from dcr.status import DEFAULT_RUNS_DIR
 
     validate_host(args.host, allow_network=args.allow_network)
 
@@ -898,6 +899,7 @@ def cmd_serve(args: argparse.Namespace) -> int:
         host=args.host,
         port=args.port,
         db_path=args.db_path,
+        runs_dir=args.runs_dir or DEFAULT_RUNS_DIR,
     )
     effective_port = server.server_address[1]
     url = f"http://{args.host}:{effective_port}/"
@@ -1152,6 +1154,9 @@ def build_parser() -> argparse.ArgumentParser:
                          help="Allow binding on a non-loopback address (LAN-exposed, no auth — use with care)")
     p_serve.add_argument("--no-sync", action="store_true", help="Skip the initial sync at startup")
     p_serve.add_argument("--open", action="store_true", help="Open the page in the default browser at startup")
+    p_serve.add_argument("--runs-dir", default=None,
+                         help="Directory of superviseur run.json files for the Statut column "
+                              "(default: ~/Projets/Outils/superviseur/runs)")
     p_serve.set_defaults(func=cmd_serve)
 
     # pack (ADR-0012)

@@ -196,7 +196,8 @@
   - `render_overview_html(convs, *, with_refresh_button=False) -> str` — fragment HTML (stats + tableau + script de tri, bouton Refresh + JS fetch + drawer si `with_refresh_button=True`)
   - `render_overview_page(convs, *, with_refresh_button=False, title=...) -> str` — document HTML complet encapsulant le fragment
 - **Mode statique** (`dcr html`, `with_refresh_button=False`) : tableau + script de tri uniquement
-- **Mode interactif** (`dcr serve`, `with_refresh_button=True`) : tableau + bouton Refresh (fetch `/api/conversations` + re-render `<tbody>`) + filtres client-side Type (`tous/desktop/cli/acp/cascade`), Projet (dossiers distincts connus, match exact/path-prefix sur les workspace dirs) et Origin + drawer latéral (clic ligne → fetch `/api/conversation/<id>/summary` → render panneau, Échap/overlay ferme, clic autre ligne = remplacement)
+- **Mode interactif** (`dcr serve`, `with_refresh_button=True`) : tableau + bouton Refresh (fetch `/api/conversations` + re-render `<tbody>`) + filtres client-side Type (`tous/desktop/cli/acp/cascade`), Projet (dossiers distincts connus, match exact/path-prefix sur les workspace dirs), Origin et colonne **Statut** (statut réel du run superviseur, voir `status.py`) + drawer latéral (clic ligne → fetch `/api/conversation/<id>/summary` → render panneau, Échap/overlay ferme, lien « voir la conversation ↗ » vers `/conversation/<id>`, clic autre ligne = remplacement)
+- **Page conversation** (`render_conversation_page`, `/conversation/<id>`) : fil de discussion complet en page dédiée — bulles par rôle (user/assistant/system/tool), thinking replié, tool calls inline, `?full=1` pour inclure les branches latérales (`on_main_chain=0`), main chain par défaut
 - **Sécurité** : échappement HTML systématique (`html.escape` côté Python, `_esc` côté JS) sur tous les champs dynamiques
 
 ### `serve.py` — Local HTTP Server (ADR-0010)
@@ -208,6 +209,8 @@
   - `GET /` — page HTML complète (sync + re-render à chaque requête via `render_overview_page` avec `with_refresh_button=True`)
   - `GET /api/conversations` — JSON : déclenche `Indexer.sync()` (sous `threading.Lock` anti-double-sync) puis renvoie `{"conversations": [...], "sync_info": {...}, "filters": {...}, "generated_at": "..."}`. Query params optionnels : `kind` (`desktop`/`cli`/`acp`/`cascade`), `project` (exact/path-prefix sur tous les workspace dirs), `origin` (exact)
   - `GET /api/conversation/<id>/summary` — JSON : `{"conversation": {métadonnées}, "last_checkpoint": {...}|None}` (read-only, pas de sync, pas de lock). 400 sur id non-entier, 404 si absent.
+  - `GET /conversation/<id>` — page HTML du fil de discussion complet (`render_conversation_page`, main chain par défaut, `?full=1` pour l'arbre complet). Read-only, pas de sync. 400/404 comme summary.
+- **Statut des runs** (`status.py`) : `load_run_statuses(runs_dir)` scanne `runs/*/run.json` (projet superviseur) et indexe par `session_id` ; `effective_statut` corrige `en-cours` + pid mort → `interrompu` (même règle que `superviseur/attendre.py`). `attach_run_statuses` joint sur `cascade_id` → `run_status`/`run_id` injectés dans les convs servies (`GET /` et `/api/conversations`). `--runs-dir` pour changer le chemin (défaut `~/Projets/Outils/superviseur/runs`).
 - **Sécurité** (ADR-0010) : bind `127.0.0.1` par défaut. `validate_host` refuse toute adresse non-loopback (hors `127.0.0.0/8` et `::1`) sans flag `--allow-network` explicite + warning. Les conversations peuvent contenir du code projet/secrets.
 - **Primitive partagée** : `Indexer.get_conversation_summary(db_id)` (lue par l'endpoint summary) est une primitive réutilisable — le futur `dcr export --mode summary` (ADR-0009 pending) pourra la réutiliser.
 

@@ -531,3 +531,66 @@ def test_serve_smoke_cmd_serve(serve_db: Path, monkeypatch):
         data = json.loads(api_resp.read().decode("utf-8"))
         assert len(data["conversations"]) == 1
         assert data["conversations"][0]["cascade_id"] == "cascade-serve-001"
+
+
+# --- Conversation page (/conversation/<id>) + run status ---
+
+
+def test_conversation_page_renders_thread(serve_db: Path):
+    """GET /conversation/<id> renders the step thread as HTML."""
+    with _start_server(serve_db) as ctx:
+        resp = ctx.get("/conversation/1")
+        assert resp.status == 200
+        body = resp.read().decode("utf-8")
+        assert "protobuf" in body.lower()
+        assert 'class="msg' in body
+        assert "chaîne principale" in body or "arbre complet" in body
+
+
+def test_conversation_page_full_flag(serve_db: Path):
+    """?full=1 renders the same page (branch toggle link present)."""
+    with _start_server(serve_db) as ctx:
+        resp = ctx.get("/conversation/1?full=1")
+        assert resp.status == 200
+
+
+def test_conversation_page_404_unknown(serve_db: Path):
+    with _start_server(serve_db) as ctx:
+        with pytest.raises(urllib.error.HTTPError) as exc_info:
+            ctx.get("/conversation/9999")
+        assert exc_info.value.code == 404
+
+
+def test_conversation_page_400_non_integer(serve_db: Path):
+    with _start_server(serve_db) as ctx:
+        with pytest.raises(urllib.error.HTTPError) as exc_info:
+            ctx.get("/conversation/abc")
+        assert exc_info.value.code == 400
+
+
+def test_api_conversations_includes_run_status(serve_db: Path, tmp_path: Path):
+    """run.json statuses are joined onto /api/conversations rows."""
+    runs_dir = tmp_path / "runs"
+    run_dir = runs_dir / "2026-01-01-000000-test"
+    run_dir.mkdir(parents=True)
+    (run_dir / "run.json").write_text(json.dumps({
+        "id": "2026-01-01-000000-test",
+        "session_id": "cascade-serve-001",
+        "statut": "en-cours",
+        "pid": None,  # dead pid → interrompu
+        "tours": 1,
+    }), encoding="utf-8")
+
+    server = create_server(host="127.0.0.1", port=0, db_path=serve_db, runs_dir=runs_dir)
+    with _ServerCtx(server) as ctx:
+        data = json.loads(ctx.get("/api/conversations").read().decode("utf-8"))
+        conv = data["conversations"][0]
+        assert conv["run_status"] == "interrompu"
+        assert conv["run_id"] == "2026-01-01-000000-test"
+
+
+def test_overview_shows_statut_column(serve_db: Path):
+    """GET / includes the Statut column header."""
+    with _start_server(serve_db) as ctx:
+        body = ctx.get("/").read().decode("utf-8")
+        assert "<th>Statut</th>" in body

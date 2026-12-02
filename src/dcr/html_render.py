@@ -70,6 +70,33 @@ _PAGE_STYLE = """
   .filters { display: flex; align-items: center; gap: 0.75rem; flex-wrap: wrap; margin-bottom: 1rem; font-size: 0.85rem; color: #555; }
   .filters select { padding: 0.25rem 0.4rem; border: 1px solid #ccc; border-radius: 5px; background: white; max-width: 22rem; }
   tr.hidden-by-filter { display: none; }
+  td.status-en-cours, td.status-actif { color: #2a7; font-weight: 600; }
+  td.status-interrompu { color: #c33; font-weight: 600; }
+"""
+
+# Conversation thread page styles (``/conversation/<id>``, serve mode only).
+_CONV_STYLE = """
+  body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; margin: 0; background: #f8f9fa; color: #222; }
+  .conv-header { background: white; border-bottom: 1px solid #eee; padding: 1rem 2rem; position: sticky; top: 0; z-index: 10; }
+  .conv-header h1 { font-size: 1.2rem; margin: 0 0 0.35rem; }
+  .conv-header .meta { color: #666; font-size: 0.8rem; display: flex; gap: 1.25rem; flex-wrap: wrap; }
+  .conv-header .meta b { color: #444; font-weight: 600; }
+  .conv-header a.back { color: #06c; text-decoration: none; font-size: 0.85rem; }
+  .thread { max-width: 60rem; margin: 1.5rem auto; padding: 0 1rem 4rem; }
+  .msg { background: white; border: 1px solid #eee; border-radius: 8px; padding: 0.75rem 1rem; margin-bottom: 0.75rem; }
+  .msg .head { display: flex; gap: 0.75rem; align-items: baseline; font-size: 0.75rem; color: #888; margin-bottom: 0.4rem; }
+  .msg .role { font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; }
+  .msg.role-user .role { color: #06c; }
+  .msg.role-assistant .role { color: #2a7; }
+  .msg.role-system .role { color: #a60; }
+  .msg.role-tool .role { color: #888; }
+  .msg.branch { border-left: 3px solid #c9a; }
+  .msg .body { font-size: 0.88rem; line-height: 1.55; white-space: pre-wrap; word-break: break-word; }
+  .msg details { margin-top: 0.5rem; font-size: 0.8rem; }
+  .msg details summary { cursor: pointer; color: #666; }
+  .msg details pre, .msg .toolcall { background: #f6f8fa; border-radius: 6px; padding: 0.5rem 0.75rem; overflow-x: auto; font-size: 0.78rem; margin-top: 0.35rem; white-space: pre-wrap; word-break: break-word; }
+  .toolcall .tname { font-weight: 600; color: #555; }
+  .toolcall .targs { color: #777; }
 """
 
 # Sort script shared by both modes (clickable column headers).
@@ -139,7 +166,10 @@ _REFRESH_SCRIPT = """
     const updatedTs = c.updated_at || 0;
     const kind = _sessionKind(c);
     const origin = c.session_origin || '';
+    const status = c.run_status || '';
     const workspaces = _esc(JSON.stringify(_workspaceList(c)));
+    const statusCls = status === 'en-cours' || status === 'actif' ? 'status-en-cours'
+      : status === 'interrompu' ? 'status-interrompu' : '';
     return '<tr data-id="' + c.id + '" data-kind="' + _esc(kind) + '" data-source-type="' + _esc(c.source_type || '') + '" data-origin="' + _esc(origin) + '" data-workspaces="' + workspaces + '">'
       + '<td>' + c.id + '</td>'
       + '<td class="title">' + _esc(c.title || '—') + '</td>'
@@ -148,6 +178,7 @@ _REFRESH_SCRIPT = """
       + '<td>' + _esc(c.model || '—') + '</td>'
       + '<td>' + _esc(kind || '—') + '</td>'
       + '<td>' + _esc(origin || '—') + '</td>'
+      + '<td class="' + statusCls + '">' + _esc(status || '—') + '</td>'
       + '<td data-sort="' + createdTs + '">' + _fmtTs(c.created_at) + '</td>'
       + '<td data-sort="' + updatedTs + '">' + _fmtTs(c.updated_at) + '</td>'
       + '<td class="num">' + c.step_count + '</td>'
@@ -281,7 +312,8 @@ _DRAWER_SCRIPT = """
       const cp = data.last_checkpoint;
       const parts = [];
       parts.push('<h2>' + _esc(c.title || '—') + '</h2>');
-      parts.push('<div class="drawer-meta">Conversation #' + (c.id != null ? c.id : '—') + '</div>');
+      parts.push('<div class="drawer-meta">Conversation #' + (c.id != null ? c.id : '—')
+        + ' — <a href="/conversation/' + c.id + '" target="_blank" style="color:#06c">voir la conversation ↗</a></div>');
       parts.push('<div class="drawer-section"><dl class="kv">'
         + '<dt>Project</dt><dd>' + _esc(shortenHome(c.project_path)) + '</dd>'
         + '<dt>Branch</dt><dd>' + _esc(c.git_branch || '—') + '</dd>'
@@ -403,6 +435,12 @@ def _row_html(c: dict[str, Any]) -> str:
     updated_ts = c.get("updated_at") or 0
     kind = _session_kind(c)
     origin = c.get("session_origin") or ""
+    status = c.get("run_status") or ""
+    status_cls = (
+        "status-en-cours" if status in ("en-cours", "actif")
+        else "status-interrompu" if status == "interrompu"
+        else ""
+    )
     workspaces = html_mod.escape(json.dumps(_workspace_dirs(c), ensure_ascii=False), quote=True)
     return (
         f"<tr data-id=\"{c['id']}\" data-kind=\"{html_mod.escape(kind)}\" "
@@ -415,6 +453,7 @@ def _row_html(c: dict[str, Any]) -> str:
         f"      <td>{model}</td>\n"
         f"      <td>{html_mod.escape(kind or '—')}</td>\n"
         f"      <td>{html_mod.escape(origin or '—')}</td>\n"
+        f"      <td class=\"{status_cls}\">{html_mod.escape(status or '—')}</td>\n"
         f"      <td data-sort=\"{created_ts}\">{created}</td>\n"
         f"      <td data-sort=\"{updated_ts}\">{updated}</td>\n"
         f"      <td class=\"num\">{c.get('step_count', 0)}</td>\n"
@@ -512,7 +551,7 @@ def render_overview_html(
 </div>
 <table>
 <thead><tr>
-  <th>ID</th><th>Title</th><th>Project</th><th>Branch</th><th>Model</th><th>Type</th><th>Origin</th>
+  <th>ID</th><th>Title</th><th>Project</th><th>Branch</th><th>Model</th><th>Type</th><th>Origin</th><th>Statut</th>
   <th>Created</th><th>Updated</th><th>Steps</th><th>Rounds</th><th>CPs</th><th>Cascade</th>
 </tr></thead>
 <tbody>
@@ -555,5 +594,150 @@ def render_overview_page(
 </head>
 <body>
 {fragment}
+</body>
+</html>"""
+
+
+# --- Conversation thread page (``/conversation/<id>``) ---
+
+
+def _fmt_hms(ts: float | None) -> str:
+    """Format a Unix timestamp as HH:MM:SS."""
+    if ts is None:
+        return ""
+    return datetime.datetime.fromtimestamp(ts).strftime("%H:%M:%S")
+
+
+def _shorten_path(p: str | None) -> str:
+    if not p:
+        return "—"
+    return p.replace(_HOME_PREFIX, _HOME_REPLACEMENT)
+
+
+def _render_tool_calls(calls_json: str | None) -> str:
+    """Render a step's ``tool_calls_json`` as compact tool-call blocks."""
+    if not calls_json:
+        return ""
+    try:
+        calls = json.loads(calls_json)
+    except (json.JSONDecodeError, TypeError):
+        return ""
+    if not isinstance(calls, list) or not calls:
+        return ""
+    blocks = []
+    for call in calls:
+        if not isinstance(call, dict):
+            continue
+        name = html_mod.escape(str(call.get("name") or "?"))
+        args = call.get("arguments")
+        args_text = args if isinstance(args, str) else json.dumps(args, ensure_ascii=False)
+        blocks.append(
+            '<div class="toolcall"><span class="tname">' + name + '</span>'
+            '<pre class="targs">' + html_mod.escape(str(args_text)) + '</pre></div>'
+        )
+    return "".join(blocks) if blocks else ""
+
+
+def _render_step_msg(step: dict[str, Any], *, full: bool) -> str:
+    """Render one step as a ``.msg`` block (role head + body + details)."""
+    role = step.get("role") or step.get("type") or "?"
+    content = step.get("content_text") or ""
+    thinking = step.get("thinking") or ""
+    on_main = step.get("on_main_chain")
+    branch_cls = "" if (full or on_main in (1, None)) else " branch"
+    branch_tag = "" if on_main in (1, None) else " · branche"
+
+    parts = [
+        f'<div class="msg role-{html_mod.escape(str(role))}{branch_cls}">',
+        '<div class="head"><span class="role">' + html_mod.escape(str(role)) + "</span>",
+    ]
+    idx = step.get("step_index")
+    if idx is not None:
+        parts.append(f'<span>#{idx}</span>')
+    ts = _fmt_hms(step.get("timestamp"))
+    if ts:
+        parts.append(f'<span>{ts}</span>')
+    if branch_tag:
+        parts.append(f'<span>{branch_tag}</span>')
+    parts.append("</div>")
+
+    tool_html = _render_tool_calls(step.get("tool_calls_json"))
+    body_parts = []
+    if content:
+        body_parts.append('<div class="body">' + html_mod.escape(content) + "</div>")
+    if thinking:
+        body_parts.append(
+            "<details><summary>thinking</summary><pre>"
+            + html_mod.escape(thinking) + "</pre></details>"
+        )
+    if tool_html:
+        body_parts.append(tool_html)
+    if not body_parts:
+        body_parts.append('<div class="body" style="color:#999">(vide)</div>')
+    parts.extend(body_parts)
+    parts.append("</div>")
+    return "".join(parts)
+
+
+def render_conversation_page(conv: dict[str, Any], *, full: bool = False) -> str:
+    """Render a full conversation thread as a standalone HTML page.
+
+    Args:
+        conv: Conversation dict as returned by
+            :meth:`dcr.indexer.Indexer.get_conversation_by_db_id` (metadata +
+            ``steps`` + ``tool_calls`` + ``checkpoints`` + ``rounds``).
+        full: If True, include lateral branches (``on_main_chain=0``). Default
+            shows the main chain only.
+
+    Returns:
+        A complete HTML document.
+    """
+    steps = conv.get("steps") or []
+    if not full:
+        steps = [s for s in steps if s.get("on_main_chain") in (1, None)]
+
+    title = html_mod.escape(conv.get("title") or "—")
+    cid = conv.get("id")
+    kind = _session_kind(conv) or "—"
+    origin = conv.get("session_origin") or "—"
+    status = conv.get("run_status") or "—"
+    meta_items = [
+        f'<span>#<b>{cid}</b></span>',
+        f'<span>type <b>{html_mod.escape(kind)}</b></span>',
+        f'<span>origin <b>{html_mod.escape(str(origin))}</b></span>',
+        f'<span>statut <b>{html_mod.escape(str(status))}</b></span>',
+        f'<span>projet <b>{html_mod.escape(_shorten_path(conv.get("project_path")))}</b></span>',
+        f'<span>modèle <b>{html_mod.escape(conv.get("model") or "—")}</b></span>',
+        f'<span>créée <b>{_fmt_ts(conv.get("created_at"))}</b></span>',
+        f'<span>maj <b>{_fmt_ts(conv.get("updated_at"))}</b></span>',
+        f'<span>{len(steps)} steps affichés</span>',
+    ]
+    full_link = (
+        '<a href="/conversation/' + str(cid) + '">chaîne principale</a>'
+        if full else
+        '<a href="/conversation/' + str(cid) + '?full=1">arbre complet (?full=1)</a>'
+    )
+    msgs = "\n".join(_render_step_msg(s, full=full) for s in steps) or (
+        '<p style="color:#999;text-align:center">Aucun step.</p>'
+    )
+
+    return f"""<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<title>DCR — {title}</title>
+<style>
+{_CONV_STYLE}
+</style>
+</head>
+<body>
+<div class="conv-header">
+  <a class="back" href="/">← Overview</a>
+  <h1>{title}</h1>
+  <div class="meta">{''.join(meta_items)}<span>{full_link}</span></div>
+</div>
+<div class="thread">
+{msgs}
+</div>
 </body>
 </html>"""
