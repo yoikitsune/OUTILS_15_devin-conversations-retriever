@@ -4,8 +4,8 @@ Used by both:
 - ``dcr html`` (static generation, ``cmd_html`` in ``cli.py``)
 - ``dcr serve`` (interactive HTTP server, ``serve.py``)
 
-The public entry points are :func:`render_overview_html` (fragment: stats +
-table + sort script, optional refresh button + fetch JS) and
+The public entry points are :func:`render_overview_html` (fragment: table +
+sort script, optional server-pagination/refresh/filter JS) and
 :func:`render_overview_page` (full HTML document wrapping the fragment).
 
 Factorisation rationale (ADR-0010): the static and interactive views share
@@ -69,6 +69,10 @@ _PAGE_STYLE = """
   #drawer .kv dd { margin: 0; word-break: break-word; }
   .filters { display: flex; align-items: center; gap: 0.75rem; flex-wrap: wrap; margin-bottom: 1rem; font-size: 0.85rem; color: #555; }
   .filters select { padding: 0.25rem 0.4rem; border: 1px solid #ccc; border-radius: 5px; background: white; max-width: 22rem; }
+  .pagination { display: flex; align-items: center; gap: 0.75rem; margin: 0.75rem 0; font-size: 0.85rem; color: #555; }
+  .pagination button { padding: 0.3rem 0.7rem; border: 1px solid #ccc; border-radius: 5px; background: white; cursor: pointer; }
+  .pagination button:disabled { opacity: 0.45; cursor: default; }
+  .sort-note { font-size: 0.78rem; color: #777; margin: -0.35rem 0 0.45rem; }
   tr.hidden-by-filter { display: none; }
   td.status-en-cours, td.status-actif { color: #2a7; font-weight: 600; }
   td.status-interrompu { color: #c33; font-weight: 600; }
@@ -101,21 +105,23 @@ _CONV_STYLE = """
 
 # Sort script shared by both modes (clickable column headers).
 _SORT_SCRIPT = """
-  document.querySelectorAll('th').forEach((th, i) => {
+  document.querySelectorAll('th[data-sortable="1"]').forEach((th, i) => {
     th.onclick = () => {
       const table = th.closest('table');
       const tbody = table.querySelector('tbody');
       const rows = Array.from(tbody.querySelectorAll('tr'));
+      const col = Array.from(th.parentNode.children).indexOf(th);
       const dir = th.dataset.dir === 'asc' ? -1 : 1;
       th.dataset.dir = dir === 1 ? 'asc' : 'desc';
       rows.sort((a, b) => {
-        const ca = a.children[i].getAttribute('data-sort');
-        const cb = b.children[i].getAttribute('data-sort');
+        if (!a.children[col] || !b.children[col]) return 0;
+        const ca = a.children[col].getAttribute('data-sort');
+        const cb = b.children[col].getAttribute('data-sort');
         if (ca !== null && cb !== null) {
           return (parseFloat(ca) - parseFloat(cb)) * dir;
         }
-        const va = a.children[i].textContent.trim();
-        const vb = b.children[i].textContent.trim();
+        const va = a.children[col].textContent.trim();
+        const vb = b.children[col].textContent.trim();
         const na = parseFloat(va), nb = parseFloat(vb);
         if (!isNaN(na) && !isNaN(nb)) return (na - nb) * dir;
         return va.localeCompare(vb) * dir;
@@ -125,10 +131,12 @@ _SORT_SCRIPT = """
   });
 """
 
-# Refresh + fetch script, only embedded when ``with_refresh_button=True``.
-# Rebuilds <tbody> from /api/conversations JSON. Tri is reset to the server
-# default order (created_at DESC) on each refresh (clarify Q1).
-_REFRESH_SCRIPT = """
+# Server-pagination/filter/refresh script, only embedded when
+# ``with_refresh_button=True``. The initial state is injected by
+# render_overview_html(). Navigation never syncs; only Refresh passes sync=1.
+_REFRESH_SCRIPT = r"""
+  const state = __INITIAL_STATE__;
+  let loadSeq = 0;
   function _fmtTs(ts) {
     if (!ts) return '—';
     const d = new Date(ts * 1000);
@@ -190,84 +198,137 @@ _REFRESH_SCRIPT = """
   function _resetSortState() {
     document.querySelectorAll('th').forEach(th => { delete th.dataset.dir; });
   }
-  function _pathMatches(path, filter) {
-    const f = (filter || '').replace(/\\/+$/, '');
-    return path === f || path.startsWith(f + '/');
+  function _paramsForState() {
+    const params = new URLSearchParams();
+    params.set('page', String(state.page));
+    if (state.filters.project) params.set('project', state.filters.project);
+    if (state.filters.kind) params.set('kind', state.filters.kind);
+    if (state.filters.origin) params.set('origin', state.filters.origin);
+    return params;
   }
-  function _rowWorkspaces(tr) {
-    try { return JSON.parse(tr.getAttribute('data-workspaces') || '[]'); }
-    catch (e) { return []; }
+  function _apiUrl(sync) {
+    const params = _paramsForState();
+    params.set('limit', String(state.limit));
+    if (sync) params.set('sync', '1');
+    return '/api/conversations?' + params.toString();
   }
-  function _applyConversationFilters() {
+  function _rootUrl() {
+    const params = _paramsForState();
+    if (state.limit !== 100) params.set('limit', String(state.limit));
+    const qs = params.toString();
+    return qs ? '/?' + qs : '/';
+  }
+  function _pushUrl() {
+    history.pushState(null, '', _rootUrl());
+  }
+  function _setSelectOptions(sel, values, allLabel, current, displayFn) {
+    const clean = Array.isArray(values) ? values.slice() : [];
+    if (current && !clean.includes(current)) clean.unshift(current);
+    sel.innerHTML = '<option value="">' + _esc(allLabel) + '</option>'
+      + clean.map(v => '<option value="' + _esc(v) + '"' + (v === current ? ' selected' : '') + '>'
+        + _esc(displayFn ? displayFn(v) : v) + '</option>').join('');
+    sel.value = current || '';
+  }
+  function _renderOptions(options) {
     const typeSel = document.getElementById('filter-type');
     const projectSel = document.getElementById('filter-project');
     const originSel = document.getElementById('filter-origin');
-    if (!typeSel || !projectSel || !originSel) return;
-    const type = typeSel.value;
-    const project = projectSel.value;
-    const origin = originSel.value;
-    document.querySelectorAll('table tbody tr[data-id]').forEach(tr => {
-      const kindOk = !type || tr.getAttribute('data-kind') === type;
-      const projectOk = !project || _rowWorkspaces(tr).some(d => _pathMatches(d, project));
-      const originOk = !origin || tr.getAttribute('data-origin') === origin;
-      tr.classList.toggle('hidden-by-filter', !(kindOk && projectOk && originOk));
-    });
+    _setSelectOptions(typeSel, options.kind || [], 'Tous', state.filters.kind, null);
+    _setSelectOptions(projectSel, options.project || [], 'Tous les projets', state.filters.project, _shortenHome);
+    _setSelectOptions(originSel, options.origin || [], 'Toutes les origines', state.filters.origin, null);
   }
-  function _setFilterOptions(sel, values, allLabel) {
-    const current = sel.value;
-    sel.innerHTML = '<option value="">' + _esc(allLabel) + '</option>'
-      + values.map(v => '<option value="' + _esc(v) + '">' + _esc(_shortenHome(v)) + '</option>').join('');
-    sel.value = values.includes(current) ? current : '';
+  function _renderPagination() {
+    const pages = Math.max(1, Math.ceil((state.total || 0) / state.limit));
+    document.getElementById('page-info').textContent =
+      'Page ' + state.page + ' / ' + pages + ' — ' + state.total + ' conversation' + (state.total > 1 ? 's' : '');
+    document.getElementById('page-prev').disabled = state.page <= 1;
+    document.getElementById('page-next').disabled = state.page >= pages;
   }
-  function _rebuildFilterOptions(convs) {
-    const projectSel = document.getElementById('filter-project');
-    const originSel = document.getElementById('filter-origin');
-    if (!projectSel || !originSel) return;
-    const projects = new Set();
-    const origins = new Set();
-    convs.forEach(c => {
-      _workspaceList(c).forEach(d => projects.add(d));
-      if (c.session_origin) origins.add(c.session_origin);
-    });
-    _setFilterOptions(projectSel, Array.from(projects).sort(), 'Tous les projets');
-    _setFilterOptions(originSel, Array.from(origins).sort(), 'Toutes les origines');
+  function _renderRows(rows) {
+    const tbody = document.querySelector('table tbody');
+    tbody.innerHTML = rows.map(_buildRow).join('');
+    if (!rows.length) {
+      tbody.innerHTML = '<tr><td colspan="14" style="text-align:center;color:#777;padding:1.5rem">Aucune conversation pour ces filtres.</td></tr>';
+    }
+    _resetSortState();
+  }
+  function _renderMeta(data) {
+    const meta = document.querySelector('.meta');
+    if (meta) {
+      meta.textContent = 'Generated ' + (data.generated_at || '') + ' — ' + state.total + ' conversation' + (state.total > 1 ? 's' : '') + ' dans l’archive filtrée';
+    }
+  }
+  function _applyData(data) {
+    state.total = data.total;
+    state.limit = data.limit;
+    state.offset = data.offset;
+    state.page = data.page;
+    _renderRows(data.rows || []);
+    _renderOptions(data.options || {});
+    _renderPagination();
+    _renderMeta(data);
+  }
+  async function _load(sync) {
+    const seq = ++loadSeq;
+    const status = document.getElementById('refresh-status');
+    const banner = document.getElementById('error-banner');
+    if (sync) status.textContent = 'Syncing...';
+    banner.style.display = 'none';
+    try {
+      const resp = await fetch(_apiUrl(sync), { headers: { 'Accept': 'application/json' } });
+      if (!resp.ok) throw new Error('HTTP ' + resp.status);
+      const data = await resp.json();
+      if (seq !== loadSeq) return;
+      _applyData(data);
+      if (sync) {
+        const s = data.sync_info || {};
+        status.textContent = 'Refreshed — new: ' + (s.new || 0) + ', updated: ' + (s.updated || 0) + ', archived: ' + (s.archived || 0);
+      } else {
+        status.textContent = '';
+      }
+    } catch (err) {
+      if (seq !== loadSeq) return;
+      banner.textContent = (sync ? 'Refresh' : 'Chargement') + ' failed: ' + (err.message || err);
+      banner.style.display = 'block';
+      status.textContent = (sync ? 'Refresh failed' : 'Chargement impossible');
+    }
+  }
+  function _navigate(mutate) {
+    mutate();
+    _pushUrl();
+    _load(false);
   }
   ['filter-type', 'filter-project', 'filter-origin'].forEach(id => {
     const el = document.getElementById(id);
-    if (el) el.addEventListener('change', _applyConversationFilters);
+    if (!el) return;
+    el.addEventListener('change', () => {
+      const key = id === 'filter-type' ? 'kind' : (id === 'filter-project' ? 'project' : 'origin');
+      _navigate(() => {
+        state.filters[key] = el.value;
+        state.page = 1;
+      });
+    });
   });
-  _applyConversationFilters();
+  document.getElementById('page-prev').addEventListener('click', () => {
+    if (state.page > 1) _navigate(() => { state.page -= 1; });
+  });
+  document.getElementById('page-next').addEventListener('click', () => {
+    const pages = Math.max(1, Math.ceil((state.total || 0) / state.limit));
+    if (state.page < pages) _navigate(() => { state.page += 1; });
+  });
+  window.addEventListener('popstate', () => {
+    const params = new URLSearchParams(window.location.search);
+    state.page = Math.max(1, parseInt(params.get('page') || '1', 10) || 1);
+    state.filters.project = params.get('project') || '';
+    state.filters.kind = params.get('kind') || '';
+    state.filters.origin = params.get('origin') || '';
+    _load(false);
+  });
   const btn = document.getElementById('refresh-btn');
-  const status = document.getElementById('refresh-status');
-  const banner = document.getElementById('error-banner');
   btn.addEventListener('click', async () => {
     btn.disabled = true;
-    status.textContent = 'Syncing...';
-    banner.style.display = 'none';
-    try {
-      const resp = await fetch('/api/conversations', { headers: { 'Accept': 'application/json' } });
-      if (!resp.ok) {
-        throw new Error('HTTP ' + resp.status);
-      }
-      const data = await resp.json();
-      const convs = data.conversations || [];
-      const tbody = document.querySelector('table tbody');
-      tbody.innerHTML = convs.map(_buildRow).join('');
-      _resetSortState();
-      _rebuildFilterOptions(convs);
-      _applyConversationFilters();
-      const meta = document.querySelector('.meta');
-      if (meta) {
-        meta.textContent = 'Generated ' + (data.generated_at || '') + ' — ' + convs.length + ' conversations';
-      }
-      status.textContent = 'Refreshed (' + convs.length + ' conversations)';
-    } catch (err) {
-      banner.textContent = 'Refresh failed: ' + (err.message || err);
-      banner.style.display = 'block';
-      status.textContent = 'Refresh failed';
-    } finally {
-      btn.disabled = false;
-    }
+    try { await _load(true); }
+    finally { btn.disabled = false; }
   });
 """
 
@@ -464,29 +525,70 @@ def _row_html(c: dict[str, Any]) -> str:
     )
 
 
-def _filter_bar_html(convs: Sequence[dict[str, Any]]) -> str:
-    """Render the serve-mode filter bar (type/project/origin)."""
-    projects = sorted({d for c in convs for d in _workspace_dirs(c)})
-    origins = sorted({c.get("session_origin") for c in convs if c.get("session_origin")})
+def _json_for_script(value: Any) -> str:
+    """Serialize JSON safely for embedding inside a ``<script>`` element."""
+    return json.dumps(value, ensure_ascii=False).replace("</", "<\\/")
 
-    def options(values: list[str]) -> str:
-        return "".join(
-            f'<option value="{html_mod.escape(v, quote=True)}">'
-            f'{html_mod.escape(v.replace(_HOME_PREFIX, _HOME_REPLACEMENT))}</option>'
-            for v in values
+
+def _selected_options(
+    values: Sequence[str], selected: str | None, *, shorten: bool = False
+) -> str:
+    """Render ``<option>`` tags, preserving a manually supplied selected value."""
+    clean = list(values)
+    if selected and selected not in clean:
+        clean.insert(0, selected)
+    parts = []
+    for value in clean:
+        display = value.replace(_HOME_PREFIX, _HOME_REPLACEMENT) if shorten else value
+        selected_attr = " selected" if value == selected else ""
+        parts.append(
+            f'<option value="{html_mod.escape(value, quote=True)}"{selected_attr}>'
+            f'{html_mod.escape(display)}</option>'
         )
+    return "".join(parts)
 
+
+def _kind_sort_key(kind: str) -> tuple[int, str]:
+    """Order known session kinds predictably, then unknown values alphabetically."""
+    known = {"cascade": 0, "desktop": 1, "cli": 2, "acp": 3}
+    return (known.get(kind, 10), kind)
+
+
+def _filter_bar_html(
+    options: dict[str, list[str]] | None,
+    filters: dict[str, str | None] | None,
+) -> str:
+    """Render the serve-mode contextual filter bar (type/project/origin)."""
+    options = options or {}
+    filters = filters or {}
+    kinds = sorted(options.get("kind", []), key=_kind_sort_key)
+    projects = options.get("project", [])
+    origins = options.get("origin", [])
     return (
         '<div class="filters">\n'
         '  <label>Type <select id="filter-type">'
         '<option value="">Tous</option>'
-        '<option value="desktop">desktop</option>'
-        '<option value="cli">cli</option>'
-        '<option value="acp">acp</option>'
-        '<option value="cascade">cascade</option>'
+        + _selected_options(kinds, filters.get("kind")) +
         '</select></label>\n'
-        f'  <label>Projet <select id="filter-project"><option value="">Tous les projets</option>{options(projects)}</select></label>\n'
-        f'  <label>Origin <select id="filter-origin"><option value="">Toutes les origines</option>{options(origins)}</select></label>\n'
+        '  <label>Projet <select id="filter-project"><option value="">Tous les projets</option>'
+        + _selected_options(projects, filters.get("project"), shorten=True) +
+        '</select></label>\n'
+        '  <label>Origin <select id="filter-origin"><option value="">Toutes les origines</option>'
+        + _selected_options(origins, filters.get("origin")) +
+        '</select></label>\n'
+        '</div>\n'
+    )
+
+
+def _pagination_html(page: int, total: int, limit: int) -> str:
+    """Render simple server-side pagination controls."""
+    pages = max(1, (total + limit - 1) // limit)
+    plural = "s" if total > 1 else ""
+    return (
+        '<div class="pagination">\n'
+        f'  <button id="page-prev" type="button"{" disabled" if page <= 1 else ""}>← Précédent</button>\n'
+        f'  <span id="page-info">Page {page} / {pages} — {total} conversation{plural}</span>\n'
+        f'  <button id="page-next" type="button"{" disabled" if page >= pages else ""}>Suivant →</button>\n'
         '</div>\n'
     )
 
@@ -495,30 +597,47 @@ def render_overview_html(
     convs: Sequence[dict[str, Any]],
     *,
     with_refresh_button: bool = False,
+    total: int | None = None,
+    limit: int = 100,
+    offset: int = 0,
+    page: int = 1,
+    filters: dict[str, str | None] | None = None,
+    options: dict[str, list[str]] | None = None,
 ) -> str:
-    """Render the overview fragment (stats + table + scripts).
+    """Render the overview fragment (table + pagination + scripts).
 
     Args:
-        convs: List of conversation dicts (as returned by
-            :meth:`dcr.indexer.Indexer.list_conversations`).
-        with_refresh_button: If True, include a Refresh button bar and the
-            JS fetch logic that rebuilds the table from ``/api/conversations``.
-            Used by ``dcr serve``. If False (``dcr html``), only the sort
+        convs: Rows of the current page (or the full list for legacy static
+            ``dcr html`` output).
+        with_refresh_button: If True, include the serve-mode controls and the
+            JS fetch logic. If False (legacy ``dcr html``), only the local sort
             script is embedded.
+        total: Filtered archive total. Defaults to ``len(convs)`` for static
+            rendering.
+        limit: Page size used by the server.
+        offset: Zero-based offset of the current page.
+        page: One-based current page number reflected in the URL.
+        filters: Active ``project``/``kind``/``origin`` filters.
+        options: Contextual filter options computed server-side.
 
     Returns:
-        An HTML fragment (no ``<!DOCTYPE>``/``<html>`` wrapper) containing
-        the stats summary, the conversations table, and the relevant scripts.
+        An HTML fragment containing the conversations table and controls.
     """
-    n_convs = len(convs)
-    n_steps = sum(c.get("step_count", 0) or 0 for c in convs)
-    n_rounds = sum(c.get("round_count", 0) or 0 for c in convs)
-    n_projects = len({d for c in convs for d in _workspace_dirs(c)})
+    total = len(convs) if total is None else total
+    filters = filters or {"project": None, "kind": None, "origin": None}
+    options = options or {"project": [], "kind": [], "origin": []}
     generated_at = datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
     rows_html = "\n".join(_row_html(c) for c in convs)
+    if not rows_html:
+        rows_html = (
+            '<tr><td colspan="14" style="text-align:center;color:#777;padding:1.5rem">'
+            'Aucune conversation pour ces filtres.</td></tr>'
+        )
 
     toolbar = ""
     filter_bar = ""
+    pagination = ""
+    sort_note = ""
     if with_refresh_button:
         toolbar = (
             '<div class="toolbar">\n'
@@ -527,10 +646,10 @@ def render_overview_html(
             '  </div>\n'
             '  <div id="error-banner"></div>\n'
         )
-        filter_bar = _filter_bar_html(convs)
+        filter_bar = _filter_bar_html(options, filters)
+        pagination = _pagination_html(page, total, limit)
+        sort_note = '<div class="sort-note">Tri par clic : cette page seulement.</div>\n'
 
-    # Side drawer (phase 2) — only in serve mode. The drawer markup is
-    # static; its content is populated by the drawer script on row click.
     drawer = ""
     if with_refresh_button:
         drawer = (
@@ -541,18 +660,27 @@ def render_overview_html(
             '</aside>\n'
         )
 
+    plural = "s" if total > 1 else ""
+    state = {
+        "page": page,
+        "limit": limit,
+        "offset": offset,
+        "total": total,
+        "filters": {
+            "project": filters.get("project") or "",
+            "kind": filters.get("kind") or "",
+            "origin": filters.get("origin") or "",
+        },
+        "options": options,
+    }
+    interactive_script = _REFRESH_SCRIPT.replace("__INITIAL_STATE__", _json_for_script(state))
+
     fragment = f"""<h1>Conversations Overview</h1>
-<div class="meta">Generated {generated_at} — {n_convs} conversations</div>
-{toolbar}{filter_bar}<div class="summary">
-  <div class="stat"><div class="val">{n_convs}</div><div class="label">Conversations</div></div>
-  <div class="stat"><div class="val">{n_steps}</div><div class="label">Steps</div></div>
-  <div class="stat"><div class="val">{n_rounds}</div><div class="label">Rounds</div></div>
-  <div class="stat"><div class="val">{n_projects}</div><div class="label">Projects</div></div>
-</div>
-<table>
+<div class="meta">Generated {generated_at} — {total} conversation{plural} dans l’archive filtrée</div>
+{toolbar}{filter_bar}{pagination}{sort_note}<table>
 <thead><tr>
-  <th>ID</th><th>Title</th><th>Project</th><th>Branch</th><th>Model</th><th>Type</th><th>Origin</th><th>Statut</th>
-  <th>Created</th><th>Updated</th><th>Steps</th><th>Rounds</th><th>CPs</th><th>Cascade</th>
+  <th data-sortable="1">ID</th><th data-sortable="1">Title</th><th data-sortable="1">Project</th><th data-sortable="1">Branch</th><th data-sortable="1">Model</th><th data-sortable="1">Type</th><th data-sortable="1">Origin</th><th data-sortable="1">Statut</th>
+  <th data-sortable="1">Created</th><th data-sortable="1">Updated</th><th data-sortable="1">Steps</th><th data-sortable="1">Rounds</th><th data-sortable="1">CPs</th><th data-sortable="1">Cascade</th>
 </tr></thead>
 <tbody>
 {rows_html}
@@ -560,7 +688,7 @@ def render_overview_html(
 </table>
 {drawer}<script>
 {_SORT_SCRIPT}
-{_REFRESH_SCRIPT if with_refresh_button else ''}
+{interactive_script if with_refresh_button else ''}
 {_DRAWER_SCRIPT if with_refresh_button else ''}
 </script>"""
     return fragment
@@ -571,18 +699,24 @@ def render_overview_page(
     *,
     with_refresh_button: bool = False,
     title: str = "DCR — Conversations Overview",
+    total: int | None = None,
+    limit: int = 100,
+    offset: int = 0,
+    page: int = 1,
+    filters: dict[str, str | None] | None = None,
+    options: dict[str, list[str]] | None = None,
 ) -> str:
-    """Render a full HTML document wrapping the overview fragment.
-
-    Args:
-        convs: List of conversation dicts.
-        with_refresh_button: If True, embed the Refresh button + fetch JS.
-        title: Page ``<title>``.
-
-    Returns:
-        A complete HTML document (``<!DOCTYPE html>`` ... ``</html>``).
-    """
-    fragment = render_overview_html(convs, with_refresh_button=with_refresh_button)
+    """Render a full HTML document wrapping the overview fragment."""
+    fragment = render_overview_html(
+        convs,
+        with_refresh_button=with_refresh_button,
+        total=total,
+        limit=limit,
+        offset=offset,
+        page=page,
+        filters=filters,
+        options=options,
+    )
     return f"""<!DOCTYPE html>
 <html lang="fr">
 <head>

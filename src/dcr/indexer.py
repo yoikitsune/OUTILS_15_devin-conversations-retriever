@@ -290,6 +290,35 @@ def _project_filter(alias: str, project: str) -> tuple[str, list[str]]:
     return condition, [project, prefix, project, prefix]
 
 
+def _conversation_filter_where(
+    project: str | None = None,
+    source_type: str | None = None,
+    kind: str | None = None,
+    origin: str | None = None,
+) -> tuple[str, list[Any]]:
+    """Build the shared WHERE clause for conversation list/filter queries."""
+    conditions: list[str] = []
+    params: list[Any] = []
+    if project:
+        condition, condition_params = _project_filter("conversations", project)
+        conditions.append(condition)
+        params.extend(condition_params)
+    if source_type:
+        conditions.append("source_type = ?")
+        params.append(source_type)
+    if kind:
+        if kind == "cascade":
+            conditions.append("source_type = 'cascade'")
+        else:
+            conditions.append("session_kind = ?")
+            params.append(kind)
+    if origin:
+        conditions.append("session_origin = ?")
+        params.append(origin)
+    where = f"WHERE {' AND '.join(conditions)}" if conditions else ""
+    return where, params
+
+
 class Indexer:
     """SQLite + FTS5 indexer for conversation data."""
 
@@ -1053,25 +1082,9 @@ class Indexer:
         Returns:
             List of dicts with conversation metadata.
         """
-        conditions: list[str] = []
-        params: list[Any] = []
-        if project:
-            condition, condition_params = _project_filter("conversations", project)
-            conditions.append(condition)
-            params.extend(condition_params)
-        if source_type:
-            conditions.append("source_type = ?")
-            params.append(source_type)
-        if kind:
-            if kind == "cascade":
-                conditions.append("source_type = 'cascade'")
-            else:
-                conditions.append("session_kind = ?")
-                params.append(kind)
-        if origin:
-            conditions.append("session_origin = ?")
-            params.append(origin)
-        where = f"WHERE {' AND '.join(conditions)}" if conditions else ""
+        where, params = _conversation_filter_where(
+            project=project, source_type=source_type, kind=kind, origin=origin
+        )
         cur = self.conn.execute(
             f"""SELECT id, cascade_id, trajectory_id, title,
                       step_count, round_count, checkpoint_count,
@@ -1090,6 +1103,117 @@ class Indexer:
         for conv in convs:
             conv["workspace_dirs"] = _decode_workspace_dirs(conv.get("workspace_dirs"))
         return convs
+
+    def list_conversations_page(
+        self,
+        limit: int = 100,
+        offset: int = 0,
+        project: str | None = None,
+        source_type: str | None = None,
+        kind: str | None = None,
+        origin: str | None = None,
+    ) -> dict[str, Any]:
+        """List one deterministic page of indexed conversations.
+
+        Unlike :meth:`list_conversations` — kept unchanged for the CLI, pack,
+        and legacy callers — this primitive returns both the page rows and the
+        filtered total. Rows are ordered by ``created_at DESC, id DESC`` so
+        ties on ``created_at`` cannot duplicate or drop rows at page
+        boundaries. ``imported`` conversations are included: they are part of
+        the permanent archive even though sync ignores them.
+
+        Args:
+            limit: Positive maximum number of rows to return.
+            offset: Zero-based number of filtered rows to skip.
+            project: Exact/segment-aware path-prefix project filter.
+            source_type: Optional exact source type filter.
+            kind: Optional session kind filter (``cascade`` selects Cascade rows).
+            origin: Optional exact session origin filter.
+
+        Returns:
+            ``{"rows": [...], "total": <filtered row count>}``.
+
+        Raises:
+            ValueError: If ``limit`` is not positive or ``offset`` is negative.
+        """
+        if not isinstance(limit, int) or isinstance(limit, bool) or limit <= 0:
+            raise ValueError("limit must be a positive integer")
+        if not isinstance(offset, int) or isinstance(offset, bool) or offset < 0:
+            raise ValueError("offset must be a non-negative integer")
+        where, params = _conversation_filter_where(
+            project=project, source_type=source_type, kind=kind, origin=origin
+        )
+        total = self.conn.execute(
+            f"SELECT COUNT(*) FROM conversations {where}", params
+        ).fetchone()[0]
+        cur = self.conn.execute(
+            f"""SELECT id, cascade_id, trajectory_id, title,
+                      step_count, round_count, checkpoint_count,
+                      project_path, git_branch, model, created_at, updated_at,
+                      pb_mtime, indexed_at, archived, archived_at,
+                      source_type, agent_mode, credit_cost, acu_cost,
+                      session_kind, session_origin, workspace_dirs, imported
+               FROM conversations
+               {where}
+               ORDER BY created_at DESC, id DESC
+               LIMIT ? OFFSET ?""",
+            (*params, limit, offset),
+        )
+        columns = [d[0] for d in cur.description]
+        rows = [dict(zip(columns, row)) for row in cur.fetchall()]
+        for row in rows:
+            row["workspace_dirs"] = _decode_workspace_dirs(row.get("workspace_dirs"))
+        return {"rows": rows, "total": total}
+
+    def list_filter_options(
+        self,
+        project: str | None = None,
+        kind: str | None = None,
+        origin: str | None = None,
+    ) -> dict[str, list[str]]:
+        """Return contextual filter options computed on the filtered archive.
+
+        For each filter dimension, its own active value is ignored while the
+        other active filters are applied. Thus the options of one select are
+        those compatible with the *other* selects, and they are computed over
+        the archive rather than over the current page.
+        """
+        specs = {
+            "kind": {"project": project, "kind": None, "origin": origin},
+            "project": {"project": None, "kind": kind, "origin": origin},
+            "origin": {"project": project, "kind": kind, "origin": None},
+        }
+        result: dict[str, list[str]] = {}
+        for dimension, filters in specs.items():
+            where, params = _conversation_filter_where(**filters)
+            cur = self.conn.execute(
+                f"""SELECT project_path, source_type, session_kind, session_origin,
+                          workspace_dirs
+                   FROM conversations
+                   {where}""",
+                params,
+            )
+            kinds: set[str] = set()
+            projects: set[str] = set()
+            origins: set[str] = set()
+            for project_path, source_type, session_kind, session_origin, workspace_raw in cur:
+                if source_type == "cascade":
+                    kinds.add("cascade")
+                elif session_kind:
+                    kinds.add(session_kind)
+                if project_path:
+                    projects.add(project_path)
+                for workspace in _decode_workspace_dirs(workspace_raw):
+                    projects.add(workspace)
+                if session_origin:
+                    origins.add(session_origin)
+            if dimension == "kind":
+                result["kind"] = sorted(kinds)
+            elif dimension == "project":
+                result["project"] = sorted(projects)
+            else:
+                result["origin"] = sorted(origins)
+        return result
 
     def get_conversation(self, cascade_id: str) -> dict[str, Any] | None:
         """Get a conversation with its rounds, steps, and checkpoints.

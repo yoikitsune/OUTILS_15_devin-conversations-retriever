@@ -873,10 +873,10 @@ def cmd_serve(args: argparse.Namespace) -> int:
     """Start a local HTTP server serving the interactive overview (ADR-0010).
 
     Binds to ``127.0.0.1`` by default. Non-loopback hosts require
-    ``--allow-network``. ``GET /`` re-renders the page from the DB on every
-    request (read-only, no sync) so a browser reload always reflects the
-    current DB state. The Refresh button hits ``/api/conversations`` to
-    re-sync and update the table without reloading the page.
+    ``--allow-network``. ``GET /`` re-renders the requested page from the DB
+    (read-only, no sync), honoring the URL pagination/filter state. The
+    Refresh button hits ``/api/conversations?sync=1`` to re-sync and update
+    the table without reloading the page (ADR-0014).
 
     An initial sync is performed at startup (unless ``--no-sync``) so the
     first page load reflects the latest sources; subsequent syncs are
@@ -892,8 +892,8 @@ def cmd_serve(args: argparse.Namespace) -> int:
     # Initial sync (unless --no-sync) so the first page load is up to date.
     # The page itself is re-rendered from the DB on every GET /, so we only
     # need the conversation count here for the startup message.
-    _, convs = build_initial_page(args.db_path, skip_sync=args.no_sync)
-    n_convs = len(convs)
+    _, initial_data = build_initial_page(args.db_path, skip_sync=args.no_sync)
+    n_convs = initial_data["total"]
 
     server = create_server(
         host=args.host,

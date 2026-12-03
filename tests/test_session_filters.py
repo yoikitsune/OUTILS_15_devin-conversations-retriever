@@ -219,7 +219,11 @@ def test_serve_api_filters_kind_project_and_origin(tmp_path: Path, monkeypatch):
         assert get_ids({"origin": "superviseur-worker"}) == {"api-kind"}
         assert get_ids({"origin": "other"}) == set()
 
+        # Server-side filtering is now real: an incompatible kind filter does
+        # not merely hide the row in the DOM, it excludes it from the page.
         body = ctx.get("/?kind=desktop").read().decode("utf-8")
+        assert "api-kind" not in body
+        body = ctx.get("/?kind=cli").read().decode("utf-8")
         assert "api-kind" in body
 
 
@@ -248,10 +252,13 @@ def test_serve_page_contains_type_project_origin_filters(tmp_path: Path, monkeyp
     assert 'id="filter-type"' in body
     assert 'id="filter-project"' in body
     assert 'id="filter-origin"' in body
-    assert '<option value="desktop">desktop</option>' in body
-    assert '<option value="cli">cli</option>' in body
+    # Options are contextual and archive-derived: this temporary archive only
+    # contains one acp conversation, so unrelated static types are absent.
+    assert '<option value="acp" selected>acp</option>' not in body  # no filter active
     assert '<option value="acp">acp</option>' in body
-    assert '<option value="cascade">cascade</option>' in body
+    assert '<option value="desktop">desktop</option>' not in body
+    assert '<option value="cli">cli</option>' not in body
+    assert '<option value="cascade">cascade</option>' not in body
     assert 'superviseur-worker' in body
     assert '/tmp/shared-lib' in body
 

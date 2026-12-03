@@ -1,6 +1,6 @@
 # docs/index.md — Source-of-Truth Router
 
-> Last updated: 2026-12-01 (filtres de sessions Devin Local — kind/origin/workspace_dirs)
+> Last updated: 2026-12-03 (pagination serveur + contrat sync explicite — ADR-0014)
 
 ## Project
 
@@ -28,11 +28,11 @@ Windsurf/Devin Desktop stores conversation histories locally. Cascade uses encry
 | [`/src/dcr/decrypt.py`](../src/dcr/decrypt.py) | AES-256-GCM decryption of `.pb` files | Completed (M2) |
 | [`/src/dcr/parser.py`](../src/dcr/parser.py) | Protobuf wire-format parsing (enrichment: thinking, tool_calls — Phase 1B, cancelled) | Completed (M3) — enrichment cancelled (Cascade abandoned) |
 | [`/src/dcr/devin_local.py`](../src/dcr/devin_local.py) | Devin Local SQLite reader (`sessions.db` → `TrajectoryInfo`, full-tree, `chat_message` JSON) | Completed (M8 Phase 1A) |
-| [`/src/dcr/indexer.py`](../src/dcr/indexer.py) | SQLite + FTS5 indexing with sync() (both sources, full-tree for Devin Local, session kind/origin/workspace capture) | Completed (M4 + M8 Phase 1A + session filters 2026-12-01) |
+| [`/src/dcr/indexer.py`](../src/dcr/indexer.py) | SQLite + FTS5 indexing with sync() (both sources, full-tree for Devin Local, session kind/origin/workspace capture) + deterministic paginated archive listing and contextual filter options | Completed (M4 + M8 Phase 1A + session filters 2026-12-01 + ADR-0014 pagination 2026-12-03) |
 | [`/src/dcr/search.py`](../src/dcr/search.py) | FTS5 search engine with filters and auto-sync | Completed (M5) |
 | [`/src/dcr/cli.py`](../src/dcr/cli.py) | CLI interface (`dcr`) with 12 subcommands (sync, search, list, show, export, status, html, serve, pack, unpack, backup, restore) | Completed (M6 + chantier `dcr-serve` + ADR-0012 + ADR-0013) |
-| [`/src/dcr/html_render.py`](../src/dcr/html_render.py) | Shared HTML rendering for `dcr html` (static) + `dcr serve` (interactive) — overview table, sort script, refresh JS, type/project/origin filters, drawer JS | Completed (chantier `dcr-serve`, ADR-0010 + session filters 2026-12-01) |
-| [`/src/dcr/serve.py`](../src/dcr/serve.py) | Local HTTP server (stdlib `http.server`) for interactive overview — refresh + side drawer + kind/project/origin API filters | Completed (chantier `dcr-serve`, ADR-0010 + session filters 2026-12-01) |
+| [`/src/dcr/html_render.py`](../src/dcr/html_render.py) | Shared HTML rendering for `dcr html` (static) + `dcr serve` (interactive) — paginated overview table, page-local sort label, refresh JS, server-side type/project/origin filters, drawer JS | Completed (chantier `dcr-serve`, ADR-0010 + ADR-0014 pagination 2026-12-03) |
+| [`/src/dcr/serve.py`](../src/dcr/serve.py) | Local HTTP server (stdlib `http.server`) for interactive overview — paginated/filterable archive API, explicit Refresh sync, side drawer | Completed (chantier `dcr-serve`, ADR-0010 + ADR-0014 pagination 2026-12-03) |
 | [`/src/dcr/pack.py`](../src/dcr/pack.py) | Pack/unpack conversations for transfer between DCR databases (compressed SQLite bundle) + backup/restore | Completed (ADR-0012 + ADR-0013) |
 | [`/.devin/skills/dcr-conversation/SKILL.md`](../.devin/skills/dcr-conversation/SKILL.md) | `@conversation` skill — retrieve & inject past conversation context | Completed (M8 Phase 4) — globally distributed via symlink (ADR-0007, path migrated to XDG by ADR-0008) |
 | [`/scripts/install-skills.sh`](../scripts/install-skills.sh) | Skill installation script (Linux/macOS, symlinks) | Completed (ADR-0007, amended by ADR-0008) |
@@ -55,12 +55,13 @@ Windsurf/Devin Desktop stores conversation histories locally. Cascade uses encry
 | [ADR-0011](decisions/0011-windows-support.md) | Windows support — platform-aware paths + UTF-8 encoding | Accepted (implemented 2026-09-05) |
 | [ADR-0012](decisions/0012-pack-unpack-transfer.md) | `dcr pack` / `dcr unpack` — transfer conversations between DCR databases | Accepted (implemented 2026-09-05) |
 | [ADR-0013](decisions/0013-backup-restore.md) | `dcr backup` / `dcr restore` — database backup and restore | Accepted (implemented 2026-09-05) |
+| [ADR-0014](decisions/0014-serve-pagination-sync-contract.md) | `dcr serve` server-side pagination and explicit sync contract | Accepted (implemented 2026-12-03) |
 
 ## Verification
 
 ```bash
-# Run all tests (309 tests collected; real-data tests depend on local sources)
-.venv/bin/pytest tests/ -v
+# Run all tests (337 tests collected; real-data tests depend on local sources)
+.venv/bin/python -m pytest tests/ -v
 
 # Schema compatibility check
 python scripts/check_devin_schema.py         # human-readable
@@ -82,7 +83,7 @@ python scripts/check_devin_schema.py --json  # JSON for CI
 .venv/bin/dcr export 04a36d38     # Export conversation as markdown (thinking in <details>)
 .venv/bin/dcr export 04a36d38 --full-tree  # Export all steps incl. branches
 .venv/bin/dcr html                # Generate static HTML overview
-.venv/bin/dcr serve               # Launch local HTTP server (interactive overview + refresh + drawer)
+.venv/bin/dcr serve               # Launch local HTTP server (paginated overview + explicit refresh sync + drawer)
 .venv/bin/dcr serve --port 9000 --open   # Custom port + open browser
 .venv/bin/dcr serve --no-sync             # Skip initial sync (click Refresh to sync later)
 .venv/bin/dcr pack -o archive.dcrpack      # Pack all devin_local conversations

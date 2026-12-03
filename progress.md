@@ -1,12 +1,14 @@
 # progress.md — Living Status Board
 
-> Last updated: 2026-12-02 (page conversation + statut superviseur dans dcr serve)
+> Last updated: 2026-12-03 (pagination serveur + contrat sync explicite dans dcr serve)
 
 ## Current Phase: Post-M8 — Export Modes (ADR-0009)
 
 M2–M6 complete. M7 (MCP server) rejected (ADR-0004). M8 complete (all phases). ADR-0007 + ADR-0008 (skill distribution + XDG paths) done. **Chantier `dcr-serve` complet (2026-08-19)** : serveur HTTP local (`dcr serve`) avec refresh du tableau + panneau latéral de détail au clic sur une ligne (ADR-0010). **Support Windows (2026-09-05)** : chemins par défaut plateforme-aware (`%APPDATA%\devin\cli\sessions.db`, `%LOCALAPPDATA%\dcr\dcr.db`), encodage UTF-8 forcé dans le CLI (cp1252 ne supporte pas `✓`/`⚠`/`—`), BOM UTF-8 ajouté à `install-skills.ps1`, validation empirique complète (Python 3.12 via winget → venv → pip → install-skills.ps1 → 13 conversations Devin Local indexées, 255 tests passent).
 
 **Page conversation + statut run (2026-12-02)** : `GET /conversation/<id>` sert le fil de discussion complet (`render_conversation_page` — bulles par rôle, thinking replié, tool calls inline, main chain par défaut, `?full=1` pour les branches). Colonne **Statut** dans le tableau : `dcr/status.py` scanne `runs/*/run.json` du projet superviseur, joint sur `session_id`/`cascade_id`, applique la règle « `en-cours` + pid mort = `interrompu` » (alignée sur `attendre.py`). `--runs-dir` pour changer le chemin (défaut `~/Projets/Outils/superviseur/runs`). Lien « voir la conversation ↗ » dans le drawer. 8 tests `test_status.py` + 6 tests serve ajoutés.
+
+**Pagination serveur + contrat sync explicite (2026-12-03)** : `dcr serve` navigue désormais dans toute l'archive au lieu du lot historique de 500 rows. `Indexer.list_conversations_page` retourne `rows` + `total` avec ordre déterministe `created_at DESC, id DESC` (boundary stable malgré les doublons de timestamps) ; `list_filter_options` calcule les options de chaque select sur l'archive filtrée par les autres filtres. `/api/conversations` est no-sync par défaut (`sync=1` seulement pour Refresh), valide strictement `limit` (défaut 100, clamp documenté à 200), `offset` et `page`. `GET /` honore `page/project/kind/origin` sans sync ; l'URL est mise à jour pendant la navigation. Le tri par clic est explicitement « cette page seulement », le bloc de statistiques trompeur est supprimé, et les conversations `imported=1` restent comptées et filtrables. ADR-0014. `dcr html` reste hors scope ; sa dépréciation/suppression est un reste à arbitrer séparément.
 
 **Filtres de sessions Devin Local (2026-12-01)** : capture de `session_kind` (self-tag `x-dcr-session-kind` → marker Desktop → marker CLI → fallback ACP), `session_origin` (`x-dcr-session-origin`) et `workspace_dirs` (JSON array, fallback `working_directory`) à l'indexation. Migrations additives + réindexation unique des rows `devin_local` dont `session_kind` ou `workspace_dirs` est NULL. Filtre projet unifié exact/path-prefix sur tous les workspace dirs (list/search/pack/serve). `dcr list --kind/--origin`, query params `kind/project/origin` sur `/api/conversations`, et filtres Type/Projet/Origin dans la page `dcr serve`. Pack/unpack préserve les nouveaux champs (bundle additif rétrocompatible). Validation lecture seule sur `sessions.db` réelle : la session supervisée `panoramic-marigold` est lue comme `acp` / `superviseur-worker` avec le workspace du projet. 297 tests passent hors tests `real_*` (12 désélectionnés), dont 17 nouveaux tests synthétiques dans `tests/test_session_filters.py`.
 
@@ -36,6 +38,7 @@ M2–M6 complete. M7 (MCP server) rejected (ADR-0004). M8 complete (all phases).
 | — | `dcr backup` / `dcr restore` — sauvegarde et restauration (ADR-0013) | **Completed** | 2026-09-05 — Sauvegarde consistante de la DB via `sqlite3.Connection.backup()` (API online backup de SQLite — gère le WAL mode, copie consistante même en cours d'utilisation). `dcr backup [-o file]` : nom par défaut timestampé `dcr.db.YYYYMMDD-HHMMSS`. `dcr restore <backup.db> [--force]` : valide la backup, safety check (refuse si DB courante a plus de conversations), écrase la DB + nettoie WAL/SHM. Test de bout en bout sur DB réelle (14 conversations, 381 steps, 212 tool_calls) : backup → restore dans copie → pack d'une conversation → unpack dans DB vide → vérification intégrité (counts identiques, contenu identique, FTS5 fonctionnel, exemption sync validée). 292 tests (9 nouveaux : backup/restore). ADR-0013. |
 | — | Filtres de sessions Devin Local (`kind`/`origin`/`workspace_dirs`) | **Completed** | 2026-12-01 — Détection `session_kind` (self-tag superviseur prioritaire, puis Desktop, CLI, fallback ACP), capture `session_origin`, indexation multi-workspace. Filtres projet/kind/origin exposés en CLI et API/UI `dcr serve`. Réindexation backfill NULL kind/workspace. 309 tests collectés — 297 passés hors `real_*`, 12 désélectionnés, dont 17 tests `test_session_filters.py`. |
 | — | Page conversation + statut run superviseur (`dcr serve`) | **Completed** | 2026-12-02 — `GET /conversation/<id>` (fil complet, `?full=1` arbre entier) + colonne Statut adossée aux `runs/*/run.json` du superviseur (`dcr/status.py`, correction pid-mort → `interrompu`). `--runs-dir` configurable. 14 nouveaux tests (8 status + 6 serve). |
+| — | Pagination serveur + filtres contextuels (`dcr serve`) | **Completed** | 2026-12-03 — `Indexer.list_conversations_page` (`created_at DESC, id DESC`, rows+total), API `/api/conversations` paginée no-sync par défaut (`sync=1` explicite pour Refresh), options de filtres contextuelles calculées sur l'archive filtrée, état `page/project/kind/origin` dans l'URL, tri client explicitement limité à la page, bloc stats supprimé. `dcr html` non investi (dépréciation éventuelle à traiter séparément). ADR-0014. 14 nouveaux tests ciblés (7 indexer + 7 serve). |
 
 > Tests are integrated into each milestone (M2–M7), not a separate milestone.
 
@@ -107,7 +110,7 @@ M2–M6 complete. M7 (MCP server) rejected (ADR-0004). M8 complete (all phases).
 
 ## What's In Progress
 
-Nothing in progress. `dcr backup`/`dcr restore` + `dcr pack`/`dcr unpack` completed (2026-09-05) — see ADR-0012 + ADR-0013.
+Nothing in progress. Pagination serveur `dcr serve` completed (2026-12-03) — see ADR-0014.
 
 ## What's Blocked
 

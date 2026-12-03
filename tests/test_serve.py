@@ -153,13 +153,9 @@ def test_serve_root_serves_html_page(serve_db: Path):
         assert "Refresh" in body
 
 
-def test_serve_root_syncs_and_reflects_new_source(tmp_path: Path, monkeypatch):
-    """GET / syncs + re-renders — a new .pb file added after startup shows up
-    on the next GET / (browser reload triggers a sync, not just a DB read).
-
-    This is the regression test for the "page figée au démarrage" bug: a
-    browser reload (F5) must always reflect the latest sources, not a
-    snapshot taken at server startup.
+def test_serve_root_does_not_sync_new_source(tmp_path: Path, monkeypatch):
+    """GET / is a pure archive read: a new .pb added after startup does not
+    appear on browser reload. Only an explicit sync refresh picks it up.
     """
     from tests.test_indexer import _make_trajectory_pb
     import dcr.indexer as indexer_mod
@@ -190,9 +186,13 @@ def test_serve_root_syncs_and_reflects_new_source(tmp_path: Path, monkeypatch):
             _make_trajectory_pb("serve-root-002", prompt="second", title="Second Conversation")
         )
 
-        # Second GET /: sync picks up the new .pb file → it's visible.
+        # Second GET /: still no sync, so the new source is invisible.
         body2 = ctx.get("/").read().decode("utf-8")
-        assert "serve-root-002" in body2
+        assert "serve-root-002" not in body2
+
+        # Explicit sync through the API is the Refresh path and picks it up.
+        data = json.loads(ctx.get("/api/conversations?sync=1").read().decode("utf-8"))
+        assert "serve-root-002" in {c["cascade_id"] for c in data["rows"]}
 
 
 def test_serve_unknown_path_returns_404(serve_db: Path):
@@ -271,9 +271,9 @@ def test_serve_api_conversations_triggers_sync(tmp_path: Path, monkeypatch):
     idx.close()
 
     with _start_server(db) as ctx:
-        # First fetch: 1 conversation, sync reports it as unchanged.
-        data1 = json.loads(ctx.get("/api/conversations").read().decode("utf-8"))
-        assert len(data1["conversations"]) == 1
+        # First explicit sync fetch: 1 conversation, reported as unchanged.
+        data1 = json.loads(ctx.get("/api/conversations?sync=1").read().decode("utf-8"))
+        assert len(data1["rows"]) == 1
         assert data1["sync_info"]["unchanged"] >= 1
 
         # Add a second .pb file.
@@ -281,9 +281,9 @@ def test_serve_api_conversations_triggers_sync(tmp_path: Path, monkeypatch):
             _make_trajectory_pb("serve-002", prompt="second", title="Second Conversation")
         )
 
-        # Second fetch: sync picks up the new conversation.
-        data2 = json.loads(ctx.get("/api/conversations").read().decode("utf-8"))
-        ids = {c["cascade_id"] for c in data2["conversations"]}
+        # Second explicit sync fetch picks up the new conversation.
+        data2 = json.loads(ctx.get("/api/conversations?sync=1").read().decode("utf-8"))
+        ids = {c["cascade_id"] for c in data2["rows"]}
         assert "serve-002" in ids
         assert data2["sync_info"]["new"] >= 1
 
@@ -291,7 +291,7 @@ def test_serve_api_conversations_triggers_sync(tmp_path: Path, monkeypatch):
 def test_serve_api_conversations_handles_error(serve_db: Path, monkeypatch):
     """If sync/list raises, /api/conversations returns 500 + JSON error."""
     monkeypatch.setattr("dcr.devin_local.DEFAULT_DEVIN_LOCAL_DB", "/nonexistent/dl.db")
-    # Force _sync_and_list to raise by patching Indexer.sync.
+    # Force the explicit-sync read path to raise by patching Indexer.sync.
     import dcr.serve as serve_mod
 
     class _BoomIndexer(Indexer):
@@ -301,7 +301,7 @@ def test_serve_api_conversations_handles_error(serve_db: Path, monkeypatch):
     monkeypatch.setattr(serve_mod, "Indexer", _BoomIndexer)
     with _start_server(serve_db) as ctx:
         with pytest.raises(urllib.error.HTTPError) as exc_info:
-            ctx.get("/api/conversations")
+            ctx.get("/api/conversations?sync=1")
         assert exc_info.value.code == 500
         body = exc_info.value.read().decode("utf-8")
         data = json.loads(body)
@@ -513,8 +513,9 @@ def test_serve_smoke_cmd_serve(serve_db: Path, monkeypatch):
     # build_initial_page still does the startup sync + count (used by cmd_serve
     # for the startup message). The page it returns is NOT served by the
     # server anymore — GET / re-renders from the DB on every request.
-    _, convs = build_initial_page(serve_db, skip_sync=True)
-    assert len(convs) == 1
+    _, initial_data = build_initial_page(serve_db, skip_sync=True)
+    assert initial_data["total"] == 1
+    assert len(initial_data["rows"]) == 1
 
     server = create_server(host="127.0.0.1", port=0, db_path=serve_db)
     with _ServerCtx(server) as ctx:
@@ -593,4 +594,4 @@ def test_overview_shows_statut_column(serve_db: Path):
     """GET / includes the Statut column header."""
     with _start_server(serve_db) as ctx:
         body = ctx.get("/").read().decode("utf-8")
-        assert "<th>Statut</th>" in body
+        assert '<th data-sortable="1">Statut</th>' in body

@@ -3,9 +3,10 @@
 Uses only the Python standard library (``http.server`` +
 ``urllib.parse``) — no new dependency (ADR-0010). Exposes:
 
-- ``GET /``                 — HTML page (overview table + Refresh button)
-- ``GET /api/conversations`` — JSON: triggers ``Indexer.sync()`` then returns
-  the up-to-date conversation list.
+- ``GET /``                 — HTML page (overview table + Refresh button),
+  read-only: no sync. Honors ``page``, ``project``, ``kind`` and ``origin``.
+- ``GET /api/conversations`` — JSON paginated archive read. No sync by
+  default; ``sync=1`` performs an explicit sync (Refresh button).
 - ``GET /api/conversation/<id>/summary`` — JSON: conversation metadata +
   last checkpoint (read-only, no sync). Powers the side drawer (phase 2).
 
@@ -30,6 +31,9 @@ from urllib.parse import parse_qs, urlparse
 from dcr.html_render import render_conversation_page, render_overview_page
 from dcr.indexer import Indexer
 from dcr.status import DEFAULT_RUNS_DIR, attach_run_statuses, load_run_statuses
+
+DEFAULT_PAGE_LIMIT = 100
+MAX_PAGE_LIMIT = 200
 
 
 def _is_loopback(host: str) -> bool:
@@ -72,38 +76,136 @@ def validate_host(host: str, allow_network: bool) -> None:
     )
 
 
-def _sync_and_list(
-    db_path: Path | str | None,
-    *,
-    project: str | None = None,
-    kind: str | None = None,
-    origin: str | None = None,
-    runs_dir: Path | str | None = DEFAULT_RUNS_DIR,
-) -> tuple[list[dict[str, Any]], dict[str, Any]]:
-    """Open an Indexer, sync, and return the conversation list + sync info.
-
-    Returns:
-        A ``(conversations, sync_info)`` tuple. ``sync_info`` is the aggregate
-        of ``Indexer.sync()`` (new/updated/unchanged/archived/failed).
-    """
-    idx = Indexer(db_path=db_path)
-    try:
-        idx.init_schema()
-        sync_info = idx.sync()
-        convs = idx.list_conversations(limit=500, project=project, kind=kind, origin=origin)
-    finally:
-        idx.close()
-    attach_run_statuses(convs, load_run_statuses(runs_dir))
-    # Trim sync_info to JSON-friendly aggregate counts (drop the nested
-    # per-source breakdown and error lists from the public API payload).
-    trimmed = {
+def _trim_sync_info(sync_info: dict[str, Any]) -> dict[str, int]:
+    """Trim an ``Indexer.sync()`` result to JSON-friendly aggregate counts."""
+    return {
         "new": sync_info.get("new", 0),
         "updated": sync_info.get("updated", 0),
         "unchanged": sync_info.get("unchanged", 0),
         "archived": sync_info.get("archived", 0),
         "failed": sync_info.get("failed", 0),
     }
-    return convs, trimmed
+
+
+def _empty_sync_info() -> dict[str, int]:
+    """Return a zeroed sync payload for reads that deliberately do not sync."""
+    return {"new": 0, "updated": 0, "unchanged": 0, "archived": 0, "failed": 0}
+
+
+def _read_conversations_page(
+    db_path: Path | str | None,
+    *,
+    limit: int,
+    offset: int,
+    project: str | None = None,
+    kind: str | None = None,
+    origin: str | None = None,
+    runs_dir: Path | str | None = DEFAULT_RUNS_DIR,
+) -> dict[str, Any]:
+    """Read one page plus contextual filter options, without syncing."""
+    # No init_schema here: cmd_serve/build_initial_page initializes the DB at
+    # startup, and navigation reads should stay reads (no opportunistic DDL).
+    idx = Indexer(db_path=db_path)
+    try:
+        data = idx.list_conversations_page(
+            limit=limit, offset=offset, project=project, kind=kind, origin=origin
+        )
+        data["options"] = idx.list_filter_options(project=project, kind=kind, origin=origin)
+    finally:
+        idx.close()
+    attach_run_statuses(data["rows"], load_run_statuses(runs_dir))
+    return data
+
+
+def _sync_and_read_page(
+    db_path: Path | str | None,
+    *,
+    limit: int,
+    offset: int,
+    project: str | None = None,
+    kind: str | None = None,
+    origin: str | None = None,
+    runs_dir: Path | str | None = DEFAULT_RUNS_DIR,
+) -> tuple[dict[str, Any], dict[str, int]]:
+    """Perform one explicit sync, then read the requested page/options."""
+    idx = Indexer(db_path=db_path)
+    try:
+        idx.init_schema()
+        sync_info = idx.sync()
+        data = idx.list_conversations_page(
+            limit=limit, offset=offset, project=project, kind=kind, origin=origin
+        )
+        data["options"] = idx.list_filter_options(project=project, kind=kind, origin=origin)
+    finally:
+        idx.close()
+    attach_run_statuses(data["rows"], load_run_statuses(runs_dir))
+    return data, _trim_sync_info(sync_info)
+
+
+def _parse_int_query(
+    query: dict[str, list[str]], name: str, default: int | None
+) -> int | None:
+    """Parse one integer query parameter, raising ValueError when malformed."""
+    raw = query.get(name, [None])[0]
+    if raw is None or raw == "":
+        return default
+    try:
+        return int(raw, 10)
+    except ValueError as exc:
+        raise ValueError(f"{name} must be an integer") from exc
+
+
+def _parse_listing_query(query: dict[str, list[str]]) -> dict[str, Any]:
+    """Validate pagination/filter query parameters for ``/`` and the API.
+
+    ``limit`` must be a positive integer; values above ``MAX_PAGE_LIMIT`` are
+    explicitly clamped to that documented maximum. ``offset`` is zero-based and
+    non-negative. ``page`` is one-based UI state and is converted to an offset.
+    Supplying both ``page`` and ``offset`` is ambiguous and rejected.
+    """
+    limit = _parse_int_query(query, "limit", DEFAULT_PAGE_LIMIT)
+    assert limit is not None  # default is always set
+    if limit <= 0:
+        raise ValueError("limit must be a positive integer")
+    if limit > MAX_PAGE_LIMIT:
+        limit = MAX_PAGE_LIMIT
+
+    page = _parse_int_query(query, "page", None)
+    offset = _parse_int_query(query, "offset", None)
+    if page is not None and offset is not None:
+        raise ValueError("page and offset are mutually exclusive")
+    if page is not None:
+        if page < 1:
+            raise ValueError("page must be a positive integer")
+        offset = (page - 1) * limit
+    elif offset is None:
+        page = 1
+        offset = 0
+    if offset is None or offset < 0:
+        raise ValueError("offset must be a non-negative integer")
+    if page is None:
+        page = offset // limit + 1
+
+    filters = {
+        key: query.get(key, [None])[0] or None
+        for key in ("project", "kind", "origin")
+    }
+    return {
+        "limit": limit,
+        "offset": offset,
+        "page": page,
+        "filters": filters,
+    }
+
+
+def _parse_sync_flag(query: dict[str, list[str]]) -> bool:
+    """Parse the explicit ``sync`` flag; the secure default is no sync."""
+    raw = query.get("sync", ["0"])[0]
+    if raw in ("1", "true", "yes"):
+        return True
+    if raw in ("0", "false", "no", ""):
+        return False
+    raise ValueError("sync must be 0 or 1")
 
 
 # Matches ``/api/conversation/<id>/summary`` — the ``id`` capture is
@@ -127,11 +229,10 @@ def make_handler(
         A handler class suitable for ``ThreadingHTTPServer``.
 
     Note:
-        ``GET /`` syncs + re-renders the page on every request so a browser
-        reload (F5) always reflects the latest sources. The Refresh button
-        does the same sync via ``/api/conversations`` and updates the table
-        without reloading the page. Both share the same lock to prevent
-        double-sync under ``ThreadingHTTPServer``.
+        ``GET /`` is a pure read: browser reloads and pagination/filter
+        navigation never sync. The Refresh button explicitly calls
+        ``/api/conversations?sync=1``; only those explicit syncs share the
+        lock that prevents concurrent syncs under ``ThreadingHTTPServer``.
     """
     api_lock = threading.Lock()
 
@@ -179,15 +280,11 @@ def make_handler(
             parsed = urlparse(self.path)
             path = parsed.path
             query = parse_qs(parsed.query)
-            filters = {
-                key: query.get(key, [None])[0] or None
-                for key in ("project", "kind", "origin")
-            }
             if path == "/":
-                self._handle_root()
+                self._handle_root(query)
                 return
             if path == "/api/conversations":
-                self._handle_api_conversations(filters)
+                self._handle_api_conversations(query)
                 return
             m = _SUMMARY_PATH_RE.fullmatch(path)
             if m is not None:
@@ -199,41 +296,91 @@ def make_handler(
                 return
             self._send_text(404, "Not Found")
 
-        def _handle_root(self) -> None:
-            """Sync + re-render the overview page from the DB.
+        def _handle_root(self, query: dict[str, list[str]]) -> None:
+            """Render the requested overview page without any sync.
 
-            A browser reload (F5) triggers a full sync (same as the Refresh
-            button) so the page always reflects the latest sources, not just
-            the DB state at server startup. The sync runs under the same
-            lock as ``/api/conversations`` to prevent double-sync under
-            ``ThreadingHTTPServer``.
+            Browser reloads and pagination/filter navigation are pure archive
+            reads. The only interactive sync path is the Refresh button, which
+            calls ``/api/conversations?sync=1`` explicitly.
             """
             try:
-                with self._api_lock:
-                    convs, _ = _sync_and_list(self._db_path, runs_dir=self._runs_dir)
+                state = _parse_listing_query(query)
+            except ValueError as exc:
+                self._send_text(400, str(exc))
+                return
+            try:
+                data = _read_conversations_page(
+                    self._db_path,
+                    limit=state["limit"],
+                    offset=state["offset"],
+                    runs_dir=self._runs_dir,
+                    **state["filters"],
+                )
             except Exception as exc:  # pragma: no cover - defensive
                 self._send_html(
                     500,
                     f"<html><body><h1>DCR serve error</h1><pre>{html_mod.escape(str(exc))}</pre></body></html>",
                 )
                 return
-            page = render_overview_page(convs, with_refresh_button=True)
-            self._send_html(200, page)
+            page_html = render_overview_page(
+                data["rows"],
+                with_refresh_button=True,
+                total=data["total"],
+                limit=state["limit"],
+                offset=state["offset"],
+                page=state["page"],
+                filters=state["filters"],
+                options=data["options"],
+            )
+            self._send_html(200, page_html)
 
-        def _handle_api_conversations(self, filters: dict[str, str | None]) -> None:
-            """Sync + list conversations under the concurrency lock."""
+        def _handle_api_conversations(self, query: dict[str, list[str]]) -> None:
+            """Return a paginated archive slice; sync only when ``sync=1``."""
             try:
-                with self._api_lock:
-                    convs, sync_info = _sync_and_list(
-                        self._db_path, runs_dir=self._runs_dir, **filters
+                state = _parse_listing_query(query)
+                do_sync = _parse_sync_flag(query)
+            except ValueError as exc:
+                self._send_json(400, {"error": str(exc)})
+                return
+            try:
+                if do_sync:
+                    # Sync is serialized because ThreadingHTTPServer may serve
+                    # concurrent Refresh clicks. Plain navigation reads do not
+                    # need the lock and never trigger a sync.
+                    with self._api_lock:
+                        data, sync_info = _sync_and_read_page(
+                            self._db_path,
+                            limit=state["limit"],
+                            offset=state["offset"],
+                            runs_dir=self._runs_dir,
+                            **state["filters"],
+                        )
+                else:
+                    data = _read_conversations_page(
+                        self._db_path,
+                        limit=state["limit"],
+                        offset=state["offset"],
+                        runs_dir=self._runs_dir,
+                        **state["filters"],
                     )
+                    sync_info = _empty_sync_info()
             except Exception as exc:  # pragma: no cover - defensive
                 self._send_json(500, {"error": str(exc)})
                 return
+            rows = data["rows"]
             payload = {
-                "conversations": convs,
+                "rows": rows,
+                # Backward-compatible alias for consumers of the pre-pagination
+                # API. New consumers should use ``rows``.
+                "conversations": rows,
+                "total": data["total"],
+                "limit": state["limit"],
+                "offset": state["offset"],
+                "page": state["page"],
+                "filters": {k: v for k, v in state["filters"].items() if v},
+                "options": data["options"],
                 "sync_info": sync_info,
-                "filters": {k: v for k, v in filters.items() if v},
+                "sync_performed": do_sync,
                 "generated_at": datetime.datetime.now().strftime("%Y-%m-%d %H:%M"),
             }
             self._send_json(200, payload)
@@ -270,7 +417,7 @@ def make_handler(
 
             ``/conversation/<id>`` shows the main chain by default;
             ``?full=1`` includes lateral branches (``on_main_chain=0``).
-            Read-only — no sync (the overview refreshes on ``GET /``).
+            Read-only — no sync (only the Refresh button syncs explicitly).
             """
             try:
                 db_id = int(raw_id)
@@ -322,23 +469,34 @@ def create_server(
 
 def build_initial_page(
     db_path: Path | str | None, *, skip_sync: bool = False
-) -> tuple[str, list[dict[str, Any]]]:
-    """Build the initial HTML page served on ``GET /``.
+) -> tuple[str, dict[str, Any]]:
+    """Perform the startup sync contract and render the first overview page.
 
-    Performs an initial sync (unless ``skip_sync``) and renders the overview
-    with the Refresh button enabled.
+    ``cmd_serve`` performs one sync at startup unless ``--no-sync`` was passed.
+    After that, neither ``GET /`` nor pagination/filter navigation syncs; the
+    Refresh button is the sole explicit interactive sync.
 
     Returns:
-        A ``(html, convs)`` tuple — the rendered page and the conversation
-        list used to render it (the list is returned for logging/test use).
+        A ``(html, data)`` tuple where ``data`` is the first-page payload
+        (``rows``, ``total`` and contextual ``options``).
     """
     idx = Indexer(db_path=db_path)
     try:
         idx.init_schema()
         if not skip_sync:
             idx.sync()
-        convs = idx.list_conversations(limit=500)
+        data = idx.list_conversations_page(limit=DEFAULT_PAGE_LIMIT, offset=0)
+        data["options"] = idx.list_filter_options()
     finally:
         idx.close()
-    page = render_overview_page(convs, with_refresh_button=True)
-    return page, convs
+    page = render_overview_page(
+        data["rows"],
+        with_refresh_button=True,
+        total=data["total"],
+        limit=DEFAULT_PAGE_LIMIT,
+        offset=0,
+        page=1,
+        filters={"project": None, "kind": None, "origin": None},
+        options=data["options"],
+    )
+    return page, data
