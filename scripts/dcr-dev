@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# Development launcher for dcr.
+#
+# Keeps development away from the canonical archive: unless DCR_DB_PATH is
+# already set, it points dcr at <repo>/.dcr-dev/dcr.db, then runs the venv
+# binary with the arguments received.
+#
+# This script is local to the repository and installs nothing globally.
+# Installation (wrapper, skill symlink, systemd unit) belongs to the
+# integrator — see ADR-0015.
+set -euo pipefail
+
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+
+if [[ -z "${DCR_DB_PATH:-}" ]]; then
+    export DCR_DB_PATH="$REPO_ROOT/.dcr-dev/dcr.db"
+fi
+
+exec "$REPO_ROOT/.venv/bin/dcr" "$@"

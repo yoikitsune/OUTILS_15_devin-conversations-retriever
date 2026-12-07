@@ -142,7 +142,7 @@
 
 ### `indexer.py` — SQLite + FTS5 Indexing (unified schema — ADR-0005)
 
-- **Database**: `~/.local/share/dcr/dcr.db` (Linux/macOS) or `%LOCALAPPDATA%\dcr\dcr.db` (Windows) — or configurable via `--db`
+- **Database**: `~/.local/share/dcr/dcr.db` (Linux/macOS) or `%LOCALAPPDATA%\dcr\dcr.db` (Windows) — configurable via `--db`, then `$DCR_DB_PATH`, then the default (`indexer.resolve_db_path()`, ADR-0015). Development uses `scripts/dcr-dev` → `<repo>/.dcr-dev/dcr.db`.
 - **Tables**:
   - `conversations`: id, cascade_id, trajectory_id, title, trajectory_type, source, project_path, git_branch, model, created_at, updated_at, step_count, round_count, checkpoint_count, pb_mtime, pb_size, archived, archived_at, indexed_at, **`source_type`** ('cascade'|'devin_local'), **`agent_mode`** (verified: normal/accept-edits/bypass/''), **`credit_cost`**, **`acu_cost`**, **`session_kind`** (desktop/cli/acp for Devin Local; NULL for Cascade), **`session_origin`**, **`workspace_dirs`** (JSON array serialized as TEXT)
   - `rounds`: id, conversation_id, round_number, prompt, start_step, end_step

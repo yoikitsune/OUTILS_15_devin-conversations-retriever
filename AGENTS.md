@@ -13,11 +13,11 @@ python3 -m venv .venv
 python -m venv .venv
 .venv\Scripts\pip install -e ".[dev]"
 
-# Decrypt + index all conversations
-.venv/bin/dcr sync        # Linux/macOS
-.venv\Scripts\dcr sync    # Windows
+# Decrypt + index all conversations (development DB — never the canonical archive)
+./scripts/dcr-dev sync    # Linux/macOS (sets DCR_DB_PATH to .dcr-dev/dcr.db)
+.venv\Scripts\dcr sync    # Windows (set DCR_DB_PATH manually)
 
-.venv/bin/dcr status      # Linux/macOS
+./scripts/dcr-dev status  # Linux/macOS
 .venv\Scripts\dcr status  # Windows
 
 # Fast deterministic tests (real-data tests are skipped by default)
@@ -60,9 +60,9 @@ python -m venv .venv
 │       ├── pack.py        # Pack/unpack transfer + backup/restore (ADR-0012 + ADR-0013)
 │       └── models.py      # Pydantic models
 ├── scripts/
-│   ├── install-skills.sh  # Skill install (Linux/macOS, symlinks)
-│   ├── install-skills.ps1 # Skill install (Windows, junctions)
+│   ├── dcr-dev            # Development launcher (DCR_DB_PATH → .dcr-dev/dcr.db)
 │   └── check_devin_schema.py  # Devin Local schema compatibility checker
+├── integration.json       # Integration contract consumed by the integrator (ADR-0015)
 ├── tests/
 │   ├── conftest.py       # Test isolation + opt-in real-data lane
 │   ├── test_decrypt.py
@@ -90,6 +90,8 @@ python -m venv .venv
 - Don't commit `artifacts/` — it contains decrypted user data
 - Don't add generic coding rules — they're already in the agent's training data
 - Don't skip tests — every module must have corresponding test files
+- Don't install anything system-wide from this repo (wrapper, skill symlink, systemd unit) — that belongs to the integrator (ADR-0015)
+- Don't run `dcr` against the canonical archive during development — use `scripts/dcr-dev` or `DCR_DB_PATH`
 
 ## Current State
 

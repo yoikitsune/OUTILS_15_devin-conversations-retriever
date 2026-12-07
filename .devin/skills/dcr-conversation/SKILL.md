@@ -29,18 +29,14 @@ Permettre à Devin de **retrouver et injecter du contexte** depuis l'archive per
 
 ### Étape 0 : Vérifier que `dcr` est disponible
 
-Ce skill pilote le CLI `dcr`. Il est censé être installé globalement via `./scripts/install-skills.sh` du repo `devin-conversations-retriever` (un wrapper est créé dans `~/.local/bin/dcr`). Vérifier avant la première commande :
+Ce skill pilote le CLI `dcr`. L'installation globale du CLI (wrapper, symlink du skill) appartient à l'**intégrateur** — le repo `devin-conversations-retriever` ne l'installe plus (ADR-0015). Vérifier avant la première commande :
 
 ```bash
 command -v dcr >/dev/null 2>&1 && echo OK || echo MISSING
 ```
 
 - **Si OK** → continuer avec les commandes `dcr ...` ci-dessous.
-- **Si MISSING** → utiliser le fallback à chemin absolu :
-  ```bash
-  /home/julien/Projets/Outils/devin-conversations-retriever/.venv/bin/dcr <command>
-  ```
-- **Si le fallback n'existe pas non plus** → demander à l'utilisateur de lancer `./scripts/install-skills.sh` depuis le repo `devin-conversations-retriever`. **Ne jamais lancer `find /` pour localiser le binaire** — c'est lent, bruyant, et le binaire ne peut être qu'à `~/.local/bin/dcr` ou dans le venv du repo. Si ces deux emplacements ne le contiennent pas, demander à l'utilisateur.
+- **Si MISSING** → s'arrêter et dire à l'utilisateur que l'installation du CLI stable appartient à l'intégrateur. **Ne jamais** utiliser le binaire du checkout (`<repo>/.venv/bin/dcr`) comme fallback global — c'est exactement la séparation dev/prod que l'ADR-0015 interdit. **Ne jamais lancer `find /` pour localiser le binaire** — c'est lent, bruyant, et sans effet : si `dcr` n'est pas sur le PATH, c'est un problème d'installation, pas de localisation.
 
 ### Étape 1 : Identifier la requête
 

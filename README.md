@@ -29,6 +29,11 @@ DCR solves this by:
 
 ## Quick Start
 
+> **Development only.** `dcr` no longer installs anything system-wide (wrapper,
+> skill symlink, systemd unit) — that belongs to the integrator (ADR-0015).
+> The development launcher is `scripts/dcr-dev`; it points `DCR_DB_PATH` at
+> `<repo>/.dcr-dev/dcr.db` so the canonical archive is never touched by default.
+
 ### Linux / macOS
 
 ```bash
@@ -37,43 +42,40 @@ git clone <repo-url> && cd devin-conversations-retriever
 python3 -m venv .venv
 .venv/bin/pip install -e ".[dev]"
 
-# (optional) expose dcr globally + install the @conversation skill
-./scripts/install-skills.sh
-
-# Sync database with your conversations
-.venv/bin/dcr sync
+# Sync the development database with your conversations
+./scripts/dcr-dev sync
 
 # Search
-.venv/bin/dcr search "protobuf parsing"
+./scripts/dcr-dev search "protobuf parsing"
 
 # List conversations
-.venv/bin/dcr list -l 10
+./scripts/dcr-dev list -l 10
 
 # Show a specific conversation (prefix matching works)
-.venv/bin/dcr show 04a36d38
+./scripts/dcr-dev show 04a36d38
 
 # Generate static HTML overview
-.venv/bin/dcr html
+./scripts/dcr-dev html
 
 # Launch interactive local HTTP server (refresh + side drawer)
-.venv/bin/dcr serve --open
+./scripts/dcr-dev serve --open
 
 # Check database status
-.venv/bin/dcr status
+./scripts/dcr-dev status
 
 # Pack conversations for transfer to another machine
-.venv/bin/dcr pack -o archive.dcrpack              # all devin_local conversations
-.venv/bin/dcr pack 42 -o one.dcrpack               # single conversation by ID
-.venv/bin/dcr pack --project /path -o proj.dcrpack # by project filter
+./scripts/dcr-dev pack -o archive.dcrpack              # all devin_local conversations
+./scripts/dcr-dev pack 42 -o one.dcrpack               # single conversation by ID
+./scripts/dcr-dev pack --project /path -o proj.dcrpack # by project filter
 
 # Import conversations from a bundle
-.venv/bin/dcr unpack archive.dcrpack
-.venv/bin/dcr unpack archive.dcrpack --dry-run     # preview without writing
+./scripts/dcr-dev unpack archive.dcrpack
+./scripts/dcr-dev unpack archive.dcrpack --dry-run     # preview without writing
 
 # Backup and restore the database
-.venv/bin/dcr backup                                # timestamped backup
-.venv/bin/dcr restore backup.db                     # restore (safety check)
-.venv/bin/dcr restore backup.db --force             # restore (override safety check)
+./scripts/dcr-dev backup                                # timestamped backup
+./scripts/dcr-dev restore backup.db                     # restore (safety check)
+./scripts/dcr-dev restore backup.db --force             # restore (override safety check)
 ```
 
 ### Windows
@@ -87,13 +89,8 @@ git clone <repo-url> && cd devin-conversations-retriever
 python -m venv .venv
 .venv\Scripts\pip install -e ".[dev]"
 
-# 3. (optional) expose dcr globally + install the @conversation skill
-powershell -ExecutionPolicy Bypass -File .\scripts\install-skills.ps1
-#   → creates %APPDATA%\devin\skills\dcr-conversation (junction)
-#   → creates %USERPROFILE%\.local\bin\dcr.cmd (wrapper to the venv binary)
-#   → you may need to open a new terminal for the PATH change to take effect
-
-# 4. Sync + use (same commands as Linux, just .venv\Scripts\ instead of .venv/bin/)
+# 3. Sync + use (same commands as Linux, just .venv\Scripts\ instead of .venv/bin/)
+#    Global installation (wrapper, skill symlink) belongs to the integrator.
 .venv\Scripts\dcr sync
 .venv\Scripts\dcr status
 .venv\Scripts\dcr search "protobuf parsing"
@@ -110,8 +107,8 @@ powershell -ExecutionPolicy Bypass -File .\scripts\install-skills.ps1
 > **Windows notes:**
 > - Avoid the Microsoft Store Python stub (`WindowsApps\python.exe`) — use the
 >   official python.org build (via `winget` or downloaded directly).
-> - If `install-skills.ps1` fails with an execution policy error, run it with
->   `powershell -ExecutionPolicy Bypass -File .\scripts\install-skills.ps1`.
+> - `scripts/dcr-dev` is a Bash launcher; on Windows, set `DCR_DB_PATH` to
+>   `.dcr-dev\dcr.db` manually before running `.venv\Scripts\dcr`.
 > - The database is stored at `%LOCALAPPDATA%\dcr\dcr.db` on Windows
 >   (vs `~/.local/share/dcr/dcr.db` on Linux/macOS).
 > - Devin Local `sessions.db` is expected at `%APPDATA%\devin\cli\sessions.db`
@@ -173,7 +170,8 @@ Serve options:
   --open               Open the default browser at startup
 
 Global:
-  --db PATH            Override database location (default: ~/.local/share/dcr/dcr.db)
+  --db PATH            Override database location (precedence: --db, then
+                       $DCR_DB_PATH, then ~/.local/share/dcr/dcr.db)
 ```
 
 ## What Gets Extracted
@@ -238,6 +236,9 @@ sessions.db → devin_local.py → indexer.py (same unified schema)
 ## Development
 
 ```bash
+# Development launcher — uses <repo>/.dcr-dev/dcr.db (never the canonical archive)
+./scripts/dcr-dev status
+
 # Run deterministic tests (Linux/macOS; real-data tests are skipped)
 .venv/bin/pytest tests/ -v
 
@@ -285,6 +286,10 @@ sessions.db → devin_local.py → indexer.py (same unified schema)
 │   ├── serve.py         # Local HTTP server (dcr serve) — ADR-0010
 │   └── pack.py          # Pack/unpack transfer + backup/restore — ADR-0012 + ADR-0013
 ├── tests/            # 292 tests
+├── scripts/
+│   ├── dcr-dev       # Development launcher (DCR_DB_PATH → .dcr-dev/dcr.db)
+│   └── check_devin_schema.py
+├── integration.json  # Integration contract (integrator consumes it — ADR-0015)
 ├── docs/             # Architecture, ADRs, index
 ├── progress.md       # Living status board
 └── pyproject.toml    # Dependencies + entry points

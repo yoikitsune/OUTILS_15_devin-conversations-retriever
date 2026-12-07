@@ -13,7 +13,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from dcr.indexer import DEFAULT_DB_PATH, Indexer, _project_filter
+from dcr.indexer import Indexer, _project_filter
 
 
 @dataclass

@@ -1,0 +1,14 @@
+{
+  "outil": "dcr",
+  "cli": "dcr",
+  "entrypoint_dev": ".venv/bin/dcr",
+  "lanceur_dev": "scripts/dcr-dev",
+  "base_canonique": "~/.local/share/dcr/dcr.db",
+  "base_dev": ".dcr-dev/dcr.db",
+  "service": "dcr-serve.service",
+  "commande_service": "dcr serve --host 127.0.0.1 --port 8766 --no-sync",
+  "sante": "http://127.0.0.1:8766/",
+  "test": ".venv/bin/python -m pytest tests/ -q",
+  "build": "pip install <checkout> — setuptools via pyproject.toml, aucune étape de build séparée ; l'artefact figé est le venv dans lequel le package est installé (non éditable)",
+  "schema": "aucune version de schéma (pas de PRAGMA user_version) ; migrations additives idempotentes (CREATE TABLE IF NOT EXISTS + ALTER tolérant l'erreur) ; pas de downgrade — ne pas activer un code plus ancien que la base canonique"
+}

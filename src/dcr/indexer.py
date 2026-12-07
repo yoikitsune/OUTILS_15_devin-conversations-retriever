@@ -28,6 +28,53 @@ else:
     DEFAULT_DB_PATH = Path.home() / ".local" / "share" / "dcr" / "dcr.db"
 DEFAULT_CASCADE_DIR = Path.home() / ".codeium" / "windsurf" / "cascade"
 
+_checkout_warning_emitted = False
+
+
+def _running_from_checkout() -> bool:
+    """Return True when the dcr package is imported from a source checkout."""
+    for parent in Path(__file__).resolve().parents:
+        if parent.name in ("site-packages", "dist-packages"):
+            return False
+        if (parent / "pyproject.toml").is_file():
+            return True
+    return False
+
+
+def resolve_db_path(explicit: Path | str | None = None) -> Path:
+    """Resolve the database path.
+
+    Precedence: explicit argument, then the ``DCR_DB_PATH`` environment
+    variable, then the stable default (``~/.local/share/dcr/dcr.db``).
+
+    When the package runs from a development checkout and neither an explicit
+    path nor ``DCR_DB_PATH`` is set, a one-time warning is printed to stderr so
+    the canonical archive is not used by accident in development.
+
+    Args:
+        explicit: Explicit path (CLI ``--db``). Takes precedence over the
+            environment variable.
+
+    Returns:
+        The resolved database path.
+    """
+    if explicit is not None:
+        return Path(explicit)
+    env_path = os.environ.get("DCR_DB_PATH")
+    if env_path:
+        return Path(env_path)
+    global _checkout_warning_emitted
+    if not _checkout_warning_emitted and _running_from_checkout():
+        _checkout_warning_emitted = True
+        print(
+            "WARNING: dcr runs from a development checkout and uses the canonical "
+            f"database {DEFAULT_DB_PATH}. Use scripts/dcr-dev (or DCR_DB_PATH) for "
+            "development.",
+            file=sys.stderr,
+        )
+    return DEFAULT_DB_PATH
+
+
 SCHEMA_SQL = """
 -- Main tables
 CREATE TABLE IF NOT EXISTS conversations (
@@ -327,11 +374,10 @@ class Indexer:
 
         Args:
             db_path: Path to the SQLite database file.
-                If None, uses DEFAULT_DB_PATH (~/.local/share/dcr/dcr.db).
+                If None, uses ``DCR_DB_PATH`` when set, else DEFAULT_DB_PATH
+                (~/.local/share/dcr/dcr.db). See :func:`resolve_db_path`.
         """
-        if db_path is None:
-            db_path = DEFAULT_DB_PATH
-        self.db_path = Path(db_path)
+        self.db_path = resolve_db_path(db_path)
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
         self._conn: sqlite3.Connection | None = None
 

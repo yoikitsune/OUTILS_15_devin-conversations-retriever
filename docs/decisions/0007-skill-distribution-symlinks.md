@@ -233,6 +233,8 @@ Should follow the same pattern:
 
 ## Amendment 2026-08-02: Skill + CLI companion distribution
 
+> **Superseded (2026-12-07)**: the CLI companion part of this amendment — `install-skills.{sh,ps1}` creating the `~/.local/bin/dcr` wrapper and the global skill symlink — is superseded by [ADR-0015](0015-dev-perimeter-integrator.md). `dcr` no longer owns system installation; the wrapper, the skill symlink and the systemd unit belong to the integrator. This section is kept as history and is not rewritten.
+
 > Supersedes bullet 1 of the Primary decision ("Skills are the unit of distribution") and the empirical validation claim in Consequences ("Empirically validated via `devin skills list` from `/tmp`").
 
 ### Bug discovered

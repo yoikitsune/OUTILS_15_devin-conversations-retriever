@@ -20,7 +20,7 @@ from datetime import datetime as dt
 from pathlib import Path
 from typing import Any, Sequence
 
-from dcr.indexer import DEFAULT_DB_PATH, Indexer
+from dcr.indexer import Indexer, resolve_db_path
 from dcr.parser import (
     VARIANT_USER_INPUT,
     VARIANT_PLANNER_RESPONSE,
@@ -861,7 +861,7 @@ def cmd_html(args: argparse.Namespace) -> int:
 
     html_content = render_overview_page(convs, with_refresh_button=False)
 
-    out_path = Path(args.output) if args.output else DEFAULT_DB_PATH.parent / "conversations.html"
+    out_path = Path(args.output) if args.output else resolve_db_path(args.db_path).parent / "conversations.html"
     out_path.parent.mkdir(parents=True, exist_ok=True)
     out_path.write_text(html_content, encoding="utf-8")
     print(f"HTML overview written to {out_path}")
@@ -1041,7 +1041,7 @@ def cmd_restore(args: argparse.Namespace) -> int:
     print(f"Restored from: {result['backup_path']}")
     print(f"  Backup had:      {result['backup_conversations']} conversations")
     print(f"  Current DB had:  {result['current_conversations']} conversations")
-    print(f"  Database:        {args.db_path or 'default'}")
+    print(f"  Database:        {resolve_db_path(args.db_path)}")
     return 0
 
 
@@ -1055,7 +1055,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--db",
         dest="db_path",
         default=None,
-        help="Path to SQLite database (default: ~/.local/share/dcr/dcr.db)",
+        help="Path to SQLite database (default: $DCR_DB_PATH, else ~/.local/share/dcr/dcr.db)",
     )
 
     subparsers = parser.add_subparsers(dest="command", help="Available commands")

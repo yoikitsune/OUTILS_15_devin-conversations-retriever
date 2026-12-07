@@ -33,3 +33,6 @@ Thumbs.db
 .playwright-mcp/
 .devin/clickup.env
 .devin/config.local.json
+
+# Development database (scripts/dcr-dev)
+.dcr-dev/
