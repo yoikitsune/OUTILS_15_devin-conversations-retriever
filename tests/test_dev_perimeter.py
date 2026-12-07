@@ -116,33 +116,47 @@ def test_checkout_warning_silent_when_env_set(tmp_path: Path, monkeypatch: pytes
 # --- Development launcher ---
 
 
-def test_dcr_dev_uses_repo_local_database(monkeypatch: pytest.MonkeyPatch) -> None:
+def _launcher_copy(tmp_path: Path) -> Path:
+    """Copy scripts/dcr-dev into a fake repo with a stub .venv/bin/dcr.
+
+    The real launcher is exercised without touching the repository's own
+    ``.dcr-dev/`` directory (which may hold a developer's database).
+    """
+    repo = tmp_path / "repo"
+    (repo / "scripts").mkdir(parents=True)
+    (repo / ".venv" / "bin").mkdir(parents=True)
+    shutil.copy2(REPO_ROOT / "scripts" / "dcr-dev", repo / "scripts" / "dcr-dev")
+    stub = repo / ".venv" / "bin" / "dcr"
+    stub.write_text('#!/usr/bin/env bash\necho "Database:     $DCR_DB_PATH"\n', encoding="utf-8")
+    stub.chmod(0o755)
+    return repo
+
+
+def test_dcr_dev_uses_repo_local_database(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """scripts/dcr-dev points DCR_DB_PATH at <repo>/.dcr-dev/dcr.db."""
-    dev_dir = REPO_ROOT / ".dcr-dev"
-    try:
-        monkeypatch.delenv("DCR_DB_PATH", raising=False)
-        result = subprocess.run(
-            ["bash", str(REPO_ROOT / "scripts" / "dcr-dev"), "status", "--no-sync"],
-            capture_output=True,
-            text=True,
-            cwd=str(REPO_ROOT),
-            timeout=60,
-        )
-        assert result.returncode == 0, result.stderr
-        assert f"Database:     {dev_dir / 'dcr.db'}" in result.stdout
-    finally:
-        shutil.rmtree(dev_dir, ignore_errors=True)
+    repo = _launcher_copy(tmp_path)
+    monkeypatch.delenv("DCR_DB_PATH", raising=False)
+    result = subprocess.run(
+        ["bash", str(repo / "scripts" / "dcr-dev"), "status"],
+        capture_output=True,
+        text=True,
+        cwd=str(repo),
+        timeout=60,
+    )
+    assert result.returncode == 0, result.stderr
+    assert f"Database:     {repo / '.dcr-dev' / 'dcr.db'}" in result.stdout
 
 
 def test_dcr_dev_respects_existing_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """scripts/dcr-dev does not override an existing DCR_DB_PATH."""
+    repo = _launcher_copy(tmp_path)
     env_db = tmp_path / "env.db"
     result = subprocess.run(
-        ["bash", str(REPO_ROOT / "scripts" / "dcr-dev"), "status", "--no-sync"],
+        ["bash", str(repo / "scripts" / "dcr-dev"), "status"],
         capture_output=True,
         text=True,
-        cwd=str(REPO_ROOT),
-        env={"PATH": "/usr/bin:/bin", "DCR_DB_PATH": str(env_db), "HOME": str(tmp_path)},
+        cwd=str(repo),
+        env={"PATH": "/usr/bin:/bin", "DCR_DB_PATH": str(env_db)},
         timeout=60,
     )
     assert result.returncode == 0, result.stderr

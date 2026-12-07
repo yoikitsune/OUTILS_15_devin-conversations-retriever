@@ -89,8 +89,10 @@ git clone <repo-url> && cd devin-conversations-retriever
 python -m venv .venv
 .venv\Scripts\pip install -e ".[dev]"
 
-# 3. Sync + use (same commands as Linux, just .venv\Scripts\ instead of .venv/bin/)
-#    Global installation (wrapper, skill symlink) belongs to the integrator.
+# 3. Set the development database (scripts/dcr-dev is Bash-only)
+$env:DCR_DB_PATH = ".dcr-dev\dcr.db"
+
+# 4. Sync + use (same commands as Linux, just .venv\Scripts\ instead of .venv/bin/)
 .venv\Scripts\dcr sync
 .venv\Scripts\dcr status
 .venv\Scripts\dcr search "protobuf parsing"
@@ -108,7 +110,7 @@ python -m venv .venv
 > - Avoid the Microsoft Store Python stub (`WindowsApps\python.exe`) — use the
 >   official python.org build (via `winget` or downloaded directly).
 > - `scripts/dcr-dev` is a Bash launcher; on Windows, set `DCR_DB_PATH` to
->   `.dcr-dev\dcr.db` manually before running `.venv\Scripts\dcr`.
+>   `.dcr-dev\dcr.db` manually before running `.venv\Scripts\dcr` (shown above).
 > - The database is stored at `%LOCALAPPDATA%\dcr\dcr.db` on Windows
 >   (vs `~/.local/share/dcr/dcr.db` on Linux/macOS).
 > - Devin Local `sessions.db` is expected at `%APPDATA%\devin\cli\sessions.db`
@@ -126,7 +128,7 @@ Commands:
   show       Show a specific conversation (supports ID prefix)
   export     Export a conversation as markdown
   status     Show database statistics
-  html       Generate sortable HTML overview (static)
+  html       Generate sortable HTML overview (static; written next to the resolved database)
   serve      Launch local HTTP server (interactive overview + refresh + side drawer)
   pack       Pack devin_local conversations into a compressed .dcrpack bundle for transfer
   unpack     Import conversations from a .dcrpack bundle into this database
