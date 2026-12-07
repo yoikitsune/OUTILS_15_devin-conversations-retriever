@@ -22,6 +22,14 @@ import html as html_mod
 import json
 from typing import Any, Sequence
 
+from dcr.parser import (
+    VARIANT_CHECKPOINT,
+    VARIANT_COMMAND_RESULT,
+    VARIANT_PLANNER_RESPONSE,
+    VARIANT_RUN_COMMAND,
+    VARIANT_USER_INPUT,
+)
+
 # Home prefix shortened for display (matches ``cmd_html`` historical behaviour).
 _HOME_PREFIX = "/home/julien/Sources/"
 _HOME_REPLACEMENT = "~/Sources/"
@@ -81,26 +89,60 @@ _PAGE_STYLE = """
 # Conversation thread page styles (``/conversation/<id>``, serve mode only).
 _CONV_STYLE = """
   body { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif; margin: 0; background: #f8f9fa; color: #222; }
-  .conv-header { background: white; border-bottom: 1px solid #eee; padding: 1rem 2rem; position: sticky; top: 0; z-index: 10; }
-  .conv-header h1 { font-size: 1.2rem; margin: 0 0 0.35rem; }
-  .conv-header .meta { color: #666; font-size: 0.8rem; display: flex; gap: 1.25rem; flex-wrap: wrap; }
+  .conv-header { background: white; border-bottom: 1px solid #eee; padding: 0.8rem 2rem 0.7rem; position: sticky; top: 0; z-index: 10; }
+  .conv-topline { display: flex; align-items: baseline; gap: 1rem; }
+  .conv-header h1 { font-size: 1.15rem; margin: 0; flex: 1; min-width: 12rem; }
+  .conv-actions { font-size: 0.82rem; white-space: nowrap; }
+  .conv-actions a, .conv-header a.back { color: #06c; text-decoration: none; }
+  .conv-header a.back { font-size: 0.85rem; }
+  .conv-meta { margin-top: 0.35rem; font-size: 0.8rem; }
+  .conv-meta summary { cursor: pointer; color: #666; display: inline-flex; align-items: center; gap: 0.3rem; list-style: none; }
+  .conv-meta summary::-webkit-details-marker { display: none; }
+  .conv-meta summary::before { content: '▸'; color: #999; }
+  .conv-meta[open] summary::before { content: '▾'; }
+  .conv-header .meta { color: #666; font-size: 0.8rem; display: flex; gap: 1.25rem; flex-wrap: wrap; margin-top: 0.45rem; }
   .conv-header .meta b { color: #444; font-weight: 600; }
-  .conv-header a.back { color: #06c; text-decoration: none; font-size: 0.85rem; }
-  .thread { max-width: 60rem; margin: 1.5rem auto; padding: 0 1rem 4rem; }
-  .msg { background: white; border: 1px solid #eee; border-radius: 8px; padding: 0.75rem 1rem; margin-bottom: 0.75rem; }
-  .msg .head { display: flex; gap: 0.75rem; align-items: baseline; font-size: 0.75rem; color: #888; margin-bottom: 0.4rem; }
+  .thread { max-width: 60rem; margin: 1.25rem auto; padding: 0 1rem 4rem; }
+  .msg { background: white; border: 1px solid #eee; border-radius: 10px; padding: 0.9rem 1.1rem; margin-bottom: 0.85rem; box-shadow: 0 1px 2px rgba(0,0,0,0.04); }
+  .msg .head { display: flex; gap: 0.75rem; align-items: baseline; font-size: 0.75rem; color: #888; margin-bottom: 0.45rem; }
   .msg .role { font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; }
+  .msg.role-user { background: #edf6ff; border-color: #cfe7ff; margin-left: 4rem; }
+  .msg.role-assistant { background: white; border-color: #e5e7eb; margin-right: 4rem; }
   .msg.role-user .role { color: #06c; }
   .msg.role-assistant .role { color: #2a7; }
-  .msg.role-system .role { color: #a60; }
-  .msg.role-tool .role { color: #888; }
-  .msg.branch { border-left: 3px solid #c9a; }
-  .msg .body { font-size: 0.88rem; line-height: 1.55; white-space: pre-wrap; word-break: break-word; }
-  .msg details { margin-top: 0.5rem; font-size: 0.8rem; }
-  .msg details summary { cursor: pointer; color: #666; }
-  .msg details pre, .msg .toolcall { background: #f6f8fa; border-radius: 6px; padding: 0.5rem 0.75rem; overflow-x: auto; font-size: 0.78rem; margin-top: 0.35rem; white-space: pre-wrap; word-break: break-word; }
+  .msg.branch, .aux-item.branch { border-left: 3px solid #c9a; }
+  .msg .body { font-size: 0.94rem; line-height: 1.6; white-space: pre-wrap; word-break: break-word; }
+  .user-question { border-left: 3px solid #8ab6ff; background: #f5f9ff; border-radius: 6px; padding: 0.55rem 0.75rem; margin-top: 0.45rem; }
+  .user-question .qheader { font-size: 0.72rem; color: #667; font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; }
+  .user-question .qtext { font-size: 0.9rem; line-height: 1.45; margin-top: 0.2rem; white-space: pre-wrap; }
+  .user-question ul { margin: 0.3rem 0 0; padding-left: 1.1rem; font-size: 0.82rem; color: #555; }
+  .step-extra { margin-top: 0.65rem; font-size: 0.8rem; border: 1px solid #edf0f2; border-radius: 7px; background: #fbfcfe; }
+  .step-extra summary { cursor: pointer; color: #666; padding: 0.45rem 0.65rem; }
+  .step-extra pre, .step-extra .toolcall { background: #f6f8fa; border-radius: 6px; padding: 0.5rem 0.75rem; overflow-x: auto; font-size: 0.78rem; margin: 0 0.65rem 0.65rem; white-space: pre-wrap; word-break: break-word; }
   .toolcall .tname { font-weight: 600; color: #555; }
-  .toolcall .targs { color: #777; }
+  .toolcall .targs { color: #777; margin: 0.35rem 0 0; }
+  .aux-group { margin: 0.5rem 0 0.9rem; border: 1px dashed #d5dbe3; border-radius: 9px; background: #fbfcfe; }
+  .aux-group > summary { cursor: pointer; padding: 0.55rem 0.85rem; color: #5f6b7a; font-size: 0.8rem; display: flex; gap: 0.6rem; align-items: center; list-style: none; }
+  .aux-group > summary::-webkit-details-marker { display: none; }
+  .aux-group > summary::before { content: '▸'; color: #98a4b3; }
+  .aux-group[open] > summary::before { content: '▾'; }
+  .aux-group[open] > summary { border-bottom: 1px solid #e7ebef; }
+  .aux-count { font-weight: 650; }
+  .aux-hint { color: #8a94a1; }
+  .aux-items { padding: 0.35rem 0.85rem 0.65rem; }
+  .aux-item { border-top: 1px solid #edf0f2; padding: 0.55rem 0 0.65rem; }
+  .aux-item:first-child { border-top: none; padding-top: 0.2rem; }
+  .aux-item .head { display: flex; gap: 0.65rem; align-items: baseline; font-size: 0.72rem; color: #89939f; margin-bottom: 0.3rem; }
+  .aux-item .role { font-weight: 700; text-transform: uppercase; letter-spacing: 0.04em; }
+  .aux-item.role-system .role { color: #a60; }
+  .aux-item.role-tool .role { color: #777; }
+  .aux-item .body { font-size: 0.8rem; line-height: 1.5; white-space: pre-wrap; word-break: break-word; color: #4c5560; }
+  .aux-item .step-extra { background: white; }
+  @media (max-width: 720px) {
+    .conv-header { padding: 0.8rem 1rem 0.7rem; }
+    .conv-topline { flex-wrap: wrap; gap: 0.35rem 0.75rem; }
+    .msg.role-user, .msg.role-assistant { margin-left: 0; margin-right: 0; }
+  }
 """
 
 # Sort script shared by both modes (clickable column headers).
@@ -772,45 +814,274 @@ def _render_tool_calls(calls_json: str | None) -> str:
     return "".join(blocks) if blocks else ""
 
 
-def _render_step_msg(step: dict[str, Any], *, full: bool) -> str:
-    """Render one step as a ``.msg`` block (role head + body + details)."""
-    role = step.get("role") or step.get("type") or "?"
-    content = step.get("content_text") or ""
-    thinking = step.get("thinking") or ""
-    on_main = step.get("on_main_chain")
-    branch_cls = "" if (full or on_main in (1, None)) else " branch"
-    branch_tag = "" if on_main in (1, None) else " · branche"
+_VARIANT_STEP_LABELS = {
+    VARIANT_USER_INPUT: "user_input",
+    VARIANT_PLANNER_RESPONSE: "planner_response",
+    VARIANT_RUN_COMMAND: "run_command",
+    VARIANT_CHECKPOINT: "checkpoint",
+    VARIANT_COMMAND_RESULT: "command_result",
+}
+_QUESTION_ANSWER_PREFIX = "User answered your questions:"
 
-    parts = [
-        f'<div class="msg role-{html_mod.escape(str(role))}{branch_cls}">',
-        '<div class="head"><span class="role">' + html_mod.escape(str(role)) + "</span>",
-    ]
+
+def _css_token(value: Any) -> str:
+    """Return a conservative CSS class token for a role/kind label."""
+    return "".join(
+        ch if ch.isalnum() or ch in ("-", "_") else "-"
+        for ch in str(value).lower()
+    ) or "step"
+
+
+def _extract_ask_user_questions(tool_calls_json: str | None) -> list[dict[str, Any]]:
+    """Extract visible questions from ``ask_user_question`` tool calls."""
+    if not tool_calls_json:
+        return []
+    try:
+        calls = json.loads(tool_calls_json)
+    except (json.JSONDecodeError, TypeError):
+        return []
+    if not isinstance(calls, list):
+        return []
+    questions: list[dict[str, Any]] = []
+    for call in calls:
+        if not isinstance(call, dict) or call.get("name") != "ask_user_question":
+            continue
+        args = call.get("arguments") or {}
+        if not isinstance(args, dict):
+            continue
+        for question in args.get("questions") or []:
+            if not isinstance(question, dict):
+                continue
+            options = [
+                str(option.get("label") or "?")
+                for option in (question.get("options") or [])
+                if isinstance(option, dict)
+            ]
+            questions.append({
+                "header": str(question.get("header") or ""),
+                "question": str(question.get("question") or ""),
+                "options": options,
+            })
+    return questions
+
+
+def _format_question_answer(content: str) -> str:
+    """Return a readable user answer from an ``ask_user_question`` result."""
+    raw = content[len(_QUESTION_ANSWER_PREFIX):].strip()
+    try:
+        payload = json.loads(raw)
+    except (json.JSONDecodeError, TypeError):
+        return raw
+    if not isinstance(payload, dict):
+        return raw
+
+    lines = []
+    multiple = len(payload) > 1
+    for question, answer in payload.items():
+        if not isinstance(answer, dict):
+            answer_text = str(answer)
+        elif answer.get("skipped"):
+            answer_text = "Réponse ignorée"
+        else:
+            selected = answer.get("selected") or []
+            if not isinstance(selected, list):
+                selected = [selected]
+            parts = [str(item) for item in selected if item]
+            custom = str(answer.get("custom_text") or "").strip()
+            if custom:
+                parts.append(custom)
+            answer_text = " — ".join(parts) or "(sans réponse)"
+        lines.append(f"{question}: {answer_text}" if multiple else answer_text)
+    return "\n".join(lines) or raw
+
+
+def _dialogue_role(
+    step: dict[str, Any],
+    *,
+    question_call_ids: frozenset[str] = frozenset(),
+) -> str | None:
+    """Return ``user``/``assistant`` when a step belongs to the visible dialogue.
+
+    Assistant turns that only invoke tools are technical context, not visible
+    responses. They are therefore grouped into the auxiliary accordions unless
+    they carry either visible text or a user-facing question.
+    """
+    role = step.get("role")
+    variant = step.get("variant_field")
+    content = (step.get("content_text") or "").strip()
+
+    if role == "user" or variant == VARIANT_USER_INPUT:
+        return "user"
+    if role == "tool" and (
+        str(step.get("tool_call_id") or "") in question_call_ids
+        or content.startswith(_QUESTION_ANSWER_PREFIX)
+    ):
+        return "user"
+    if role == "assistant" or variant == VARIANT_PLANNER_RESPONSE:
+        if content or _extract_ask_user_questions(step.get("tool_calls_json")):
+            return "assistant"
+    return None
+
+
+def _step_label(step: dict[str, Any]) -> str:
+    """Return a compact human label for a non-dialogue step."""
+    role = step.get("role")
+    if role:
+        return str(role)
+    variant = step.get("variant_field")
+    if variant is not None:
+        return _VARIANT_STEP_LABELS.get(variant, f"variant_{variant}")
+    step_type = step.get("type")
+    return f"type_{step_type}" if step_type is not None else "step"
+
+
+def _render_head(step: dict[str, Any], label: str) -> str:
+    """Render the compact metadata line shared by dialogue and auxiliary steps."""
+    parts = ['<div class="head"><span class="role">' + html_mod.escape(label) + "</span>"]
     idx = step.get("step_index")
     if idx is not None:
         parts.append(f'<span>#{idx}</span>')
     ts = _fmt_hms(step.get("timestamp"))
     if ts:
         parts.append(f'<span>{ts}</span>')
-    if branch_tag:
-        parts.append(f'<span>{branch_tag}</span>')
+    if step.get("on_main_chain") not in (1, None):
+        parts.append("<span>· branche</span>")
     parts.append("</div>")
+    return "".join(parts)
 
-    tool_html = _render_tool_calls(step.get("tool_calls_json"))
+
+def _render_user_questions(tool_calls_json: str | None) -> str:
+    """Render ``ask_user_question`` payloads as visible dialogue content."""
+    blocks = []
+    for question in _extract_ask_user_questions(tool_calls_json):
+        parts = ['<div class="user-question">']
+        if question["header"]:
+            parts.append(
+                '<div class="qheader">' + html_mod.escape(question["header"]) + "</div>"
+            )
+        if question["question"]:
+            parts.append(
+                '<div class="qtext">' + html_mod.escape(question["question"]) + "</div>"
+            )
+        if question["options"]:
+            parts.append(
+                "<ul>"
+                + "".join("<li>" + html_mod.escape(opt) + "</li>" for opt in question["options"])
+                + "</ul>"
+            )
+        parts.append("</div>")
+        blocks.append("".join(parts))
+    return "".join(blocks)
+
+
+def _render_content_and_extras(
+    step: dict[str, Any], *, strip_answer_prefix: bool = False
+) -> str:
+    """Render visible text first, with thinking/tool calls in closed accordions."""
+    content = step.get("content_text") or ""
+    if strip_answer_prefix and content.startswith(_QUESTION_ANSWER_PREFIX):
+        content = _format_question_answer(content)
+    thinking = step.get("thinking") or ""
     body_parts = []
     if content:
         body_parts.append('<div class="body">' + html_mod.escape(content) + "</div>")
+    questions_html = _render_user_questions(step.get("tool_calls_json"))
+    if questions_html:
+        body_parts.append(questions_html)
     if thinking:
         body_parts.append(
-            "<details><summary>thinking</summary><pre>"
+            '<details class="step-extra thinking"><summary>thinking</summary><pre>'
             + html_mod.escape(thinking) + "</pre></details>"
         )
+    tool_html = _render_tool_calls(step.get("tool_calls_json"))
     if tool_html:
-        body_parts.append(tool_html)
+        body_parts.append(
+            '<details class="step-extra toolcalls"><summary>tool calls</summary>'
+            + tool_html + "</details>"
+        )
     if not body_parts:
-        body_parts.append('<div class="body" style="color:#999">(vide)</div>')
-    parts.extend(body_parts)
-    parts.append("</div>")
-    return "".join(parts)
+        body_parts.append('<div class="body" style="color:#999">(pas de texte visible)</div>')
+    return "".join(body_parts)
+
+
+def _render_step_msg(step: dict[str, Any], role: str) -> str:
+    """Render one user/assistant step as a primary dialogue bubble."""
+    branch_cls = "" if step.get("on_main_chain") in (1, None) else " branch"
+    return (
+        f'<div class="msg dialogue role-{_css_token(role)}{branch_cls}">'
+        + _render_head(step, role)
+        + _render_content_and_extras(
+            step, strip_answer_prefix=(role == "user" and step.get("role") == "tool")
+        )
+        + "</div>"
+    )
+
+
+def _render_aux_item(step: dict[str, Any]) -> str:
+    """Render one technical step inside an auxiliary accordion group."""
+    label = _step_label(step)
+    branch_cls = "" if step.get("on_main_chain") in (1, None) else " branch"
+    return (
+        f'<div class="aux-item role-{_css_token(label)}{branch_cls}">'
+        + _render_head(step, label)
+        + _render_content_and_extras(step)
+        + "</div>"
+    )
+
+
+def _render_aux_group(steps: list[dict[str, Any]]) -> str:
+    """Render consecutive technical steps as one closed accordion."""
+    count = len(steps)
+    label = "1 étape technique" if count == 1 else f"{count} étapes techniques"
+    items = "".join(_render_aux_item(s) for s in steps)
+    return (
+        '<details class="aux-group"><summary>'
+        f'<span class="aux-count">{label}</span>'
+        '<span class="aux-hint">outils · système · commandes</span>'
+        '</summary><div class="aux-items">'
+        + items
+        + "</div></details>"
+    )
+
+
+def _render_thread(
+    steps: list[dict[str, Any]],
+    *,
+    question_call_ids: frozenset[str] = frozenset(),
+) -> str:
+    """Render steps in order, grouping consecutive non-dialogue context."""
+    parts: list[str] = []
+    aux_steps: list[dict[str, Any]] = []
+
+    def flush_aux() -> None:
+        if aux_steps:
+            parts.append(_render_aux_group(aux_steps))
+            aux_steps.clear()
+
+    for step in steps:
+        dialogue_role = _dialogue_role(step, question_call_ids=question_call_ids)
+        if dialogue_role:
+            flush_aux()
+            parts.append(_render_step_msg(step, dialogue_role))
+        else:
+            aux_steps.append(step)
+    flush_aux()
+    return "\n".join(parts)
+
+
+def _step_has_answered_question(step: dict[str, Any], tool_calls: list[dict[str, Any]]) -> bool:
+    """Return True when a step's ``ask_user_question`` call already has a result."""
+    step_id = step.get("id")
+    if step_id is None:
+        return False
+    for tool_call in tool_calls:
+        if tool_call.get("step_id") != step_id:
+            continue
+        if tool_call.get("tool_name") != "ask_user_question":
+            continue
+        if (tool_call.get("result_text") or "").strip():
+            return True
+    return False
 
 
 def render_conversation_page(conv: dict[str, Any], *, full: bool = False) -> str:
@@ -827,8 +1098,19 @@ def render_conversation_page(conv: dict[str, Any], *, full: bool = False) -> str
         A complete HTML document.
     """
     steps = conv.get("steps") or []
+    tool_calls = conv.get("tool_calls") or []
     if not full:
-        steps = [s for s in steps if s.get("on_main_chain") in (1, None)]
+        pending_step_ids = {
+            s.get("id")
+            for s in steps
+            if s.get("id") is not None
+            and _extract_ask_user_questions(s.get("tool_calls_json"))
+            and not _step_has_answered_question(s, tool_calls)
+        }
+        steps = [
+            s for s in steps
+            if s.get("on_main_chain") in (1, None) or s.get("id") in pending_step_ids
+        ]
 
     title = html_mod.escape(conv.get("title") or "—")
     cid = conv.get("id")
@@ -851,7 +1133,12 @@ def render_conversation_page(conv: dict[str, Any], *, full: bool = False) -> str
         if full else
         '<a href="/conversation/' + str(cid) + '?full=1">arbre complet (?full=1)</a>'
     )
-    msgs = "\n".join(_render_step_msg(s, full=full) for s in steps) or (
+    question_call_ids = frozenset(
+        str(tc.get("tool_call_id"))
+        for tc in tool_calls
+        if tc.get("tool_name") == "ask_user_question" and tc.get("tool_call_id")
+    )
+    msgs = _render_thread(steps, question_call_ids=question_call_ids) or (
         '<p style="color:#999;text-align:center">Aucun step.</p>'
     )
 
@@ -866,9 +1153,15 @@ def render_conversation_page(conv: dict[str, Any], *, full: bool = False) -> str
 </head>
 <body>
 <div class="conv-header">
-  <a class="back" href="/">← Overview</a>
-  <h1>{title}</h1>
-  <div class="meta">{''.join(meta_items)}<span>{full_link}</span></div>
+  <div class="conv-topline">
+    <a class="back" href="/">← Overview</a>
+    <h1>{title}</h1>
+    <div class="conv-actions">{full_link}</div>
+  </div>
+  <details class="conv-meta">
+    <summary>Métadonnées</summary>
+    <div class="meta">{''.join(meta_items)}</div>
+  </details>
 </div>
 <div class="thread">
 {msgs}

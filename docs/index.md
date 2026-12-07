@@ -1,6 +1,6 @@
 # docs/index.md — Source-of-Truth Router
 
-> Last updated: 2026-12-07 (séparation dev/prod — ADR-0015)
+> Last updated: 2026-12-07 (hiérarchie dialogue de la page conversation)
 
 ## Project
 
@@ -31,7 +31,7 @@ Windsurf/Devin Desktop stores conversation histories locally. Cascade uses encry
 | [`/src/dcr/indexer.py`](../src/dcr/indexer.py) | SQLite + FTS5 indexing with sync() (both sources, full-tree for Devin Local, session kind/origin/workspace capture) + deterministic paginated archive listing and contextual filter options | Completed (M4 + M8 Phase 1A + session filters 2026-12-01 + ADR-0014 pagination 2026-12-03) |
 | [`/src/dcr/search.py`](../src/dcr/search.py) | FTS5 search engine with filters and auto-sync | Completed (M5) |
 | [`/src/dcr/cli.py`](../src/dcr/cli.py) | CLI interface (`dcr`) with 12 subcommands (sync, search, list, show, export, status, html, serve, pack, unpack, backup, restore) | Completed (M6 + chantier `dcr-serve` + ADR-0012 + ADR-0013) |
-| [`/src/dcr/html_render.py`](../src/dcr/html_render.py) | Shared HTML rendering for `dcr html` (static) + `dcr serve` (interactive) — paginated overview table, page-local sort label, refresh JS, server-side type/project/origin filters, drawer JS | Completed (chantier `dcr-serve`, ADR-0010 + ADR-0014 pagination 2026-12-03) |
+| [`/src/dcr/html_render.py`](../src/dcr/html_render.py) | Shared HTML rendering for `dcr html` (static) + `dcr serve` (interactive) — paginated overview table, page-local sort label, refresh JS, server-side type/project/origin filters, drawer JS, conversation-detail dialogue/accordion hierarchy | Completed (chantier `dcr-serve`, ADR-0010 + ADR-0014 pagination 2026-12-03 + dialogue hierarchy 2026-12-07) |
 | [`/src/dcr/serve.py`](../src/dcr/serve.py) | Local HTTP server (stdlib `http.server`) for interactive overview — paginated/filterable archive API, explicit Refresh sync, side drawer | Completed (chantier `dcr-serve`, ADR-0010 + ADR-0014 pagination 2026-12-03) |
 | [`/src/dcr/pack.py`](../src/dcr/pack.py) | Pack/unpack conversations for transfer between DCR databases (compressed SQLite bundle) + backup/restore | Completed (ADR-0012 + ADR-0013) |
 | [`/.devin/skills/dcr-conversation/SKILL.md`](../.devin/skills/dcr-conversation/SKILL.md) | `@conversation` skill — retrieve & inject past conversation context | Completed (M8 Phase 4) — globally distributed via symlink (ADR-0007, path migrated to XDG by ADR-0008) |
