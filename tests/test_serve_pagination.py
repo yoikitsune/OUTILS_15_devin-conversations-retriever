@@ -206,7 +206,7 @@ def test_sync_contract_startup_navigation_and_refresh(pagination_db: Path, monke
     """Startup syncs once; navigation syncs zero times; Refresh syncs once."""
     calls = 0
 
-    def counted_sync(self):
+    def counted_sync(self, recent=None):
         nonlocal calls
         calls += 1
         return {"new": 0, "updated": 0, "unchanged": 0, "archived": 0, "failed": 0, "errors": []}

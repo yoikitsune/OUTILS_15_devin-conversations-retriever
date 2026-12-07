@@ -762,6 +762,7 @@ class Indexer:
         cascade_dir: Path | None = None,
         remove_stale: bool = False,
         devin_local_db: Path | str | None = None,
+        recent: int | None = None,
     ) -> dict[str, Any]:
         """Synchronize the database with both Cascade and Devin Local sources.
 
@@ -779,16 +780,25 @@ class Indexer:
                 Stale conversations are always archived, never deleted.
             devin_local_db: Path to the Devin Local ``sessions.db``.
                 If None, uses ``DEFAULT_DEVIN_LOCAL_DB``.
+            recent: If set, only the ``recent`` most recently modified
+                conversations **per source** are synced. Stale-archival is
+                disabled in this mode: conversations outside the window are
+                not "deleted", just not refreshed. Intended for dev loops
+                where a full sync is too slow.
 
         Returns:
             Dict with top-level keys (new, updated, unchanged, archived,
             failed, errors) aggregating both sources, plus a ``sources`` key
             with per-source breakdowns (``cascade``, ``devin_local``).
         """
+        if recent is not None and (
+            not isinstance(recent, int) or isinstance(recent, bool) or recent <= 0
+        ):
+            raise ValueError("recent must be a positive integer")
         self.init_schema()
 
-        cascade_res = self._sync_cascade(cascade_dir)
-        devin_res = self._sync_devin_local(devin_local_db)
+        cascade_res = self._sync_cascade(cascade_dir, recent=recent)
+        devin_res = self._sync_devin_local(devin_local_db, recent=recent)
 
         # Aggregate top-level counts.
         agg: dict[str, Any] = {
@@ -801,8 +811,16 @@ class Indexer:
         agg["devin_local"] = devin_res
         return agg
 
-    def _sync_cascade(self, cascade_dir: Path | None = None) -> dict[str, Any]:
+    def _sync_cascade(
+        self,
+        cascade_dir: Path | None = None,
+        recent: int | None = None,
+    ) -> dict[str, Any]:
         """Sync Cascade ``.pb`` files. See :meth:`sync` for the public API.
+
+        Args:
+            recent: When set, only the ``recent`` most recently modified
+                ``.pb`` files are synced and stale-archival is skipped.
 
         Returns:
             Dict with keys: new, updated, unchanged, archived, failed, errors.
@@ -820,6 +838,15 @@ class Indexer:
 
         # Scan .pb files on disk
         pb_files = {p.stem: p for p in cascade_dir.glob("*.pb")}
+        if recent is not None:
+            # Keep only the `recent` most recently modified files.
+            pb_files = dict(
+                sorted(
+                    pb_files.items(),
+                    key=lambda kv: kv[1].stat().st_mtime,
+                    reverse=True,
+                )[:recent]
+            )
 
         # Get indexed Cascade cascade_ids only (don't touch Devin Local rows)
         cur = self.conn.execute(
@@ -858,17 +885,20 @@ class Indexer:
                 failed += 1
                 errors.append(f"{pb_path.name}: {exc}")
 
-        # Archive Cascade conversations whose .pb file no longer exists
-        stale_ids = indexed_ids - set(pb_files.keys())
-        for cascade_id in stale_ids:
-            cur = self.conn.execute(
-                "UPDATE conversations SET archived = 1, archived_at = datetime('now') "
-                "WHERE cascade_id = ? AND source_type = 'cascade' AND archived = 0",
-                (cascade_id,),
-            )
-            archived += cur.rowcount
-        if archived > 0:
-            self.conn.commit()
+        # Archive Cascade conversations whose .pb file no longer exists.
+        # Skipped in limited (recent=) mode: unseen files are outside the
+        # sync window, not deleted.
+        if recent is None:
+            stale_ids = indexed_ids - set(pb_files.keys())
+            for cascade_id in stale_ids:
+                cur = self.conn.execute(
+                    "UPDATE conversations SET archived = 1, archived_at = datetime('now') "
+                    "WHERE cascade_id = ? AND source_type = 'cascade' AND archived = 0",
+                    (cascade_id,),
+                )
+                archived += cur.rowcount
+            if archived > 0:
+                self.conn.commit()
 
         return {
             "new": new,
@@ -879,7 +909,11 @@ class Indexer:
             "errors": errors,
         }
 
-    def _sync_devin_local(self, db_path: Path | str | None = None) -> dict[str, Any]:
+    def _sync_devin_local(
+        self,
+        db_path: Path | str | None = None,
+        recent: int | None = None,
+    ) -> dict[str, Any]:
         """Sync Devin Local sessions from ``sessions.db``.
 
         Incremental change detection — a session is re-indexed when ANY of:
@@ -897,6 +931,12 @@ class Indexer:
         Sessions absent from ``sessions.db`` are archived (never deleted).
 
         The source DB is opened read-only (``mode=ro``).
+
+        Args:
+            db_path: Path to the Devin Local ``sessions.db``.
+                If None, uses ``DEFAULT_DEVIN_LOCAL_DB``.
+            recent: When set, only the ``recent`` sessions with the highest
+                ``last_activity_at`` are synced and stale-archival is skipped.
 
         Returns:
             Dict with keys: new, updated, unchanged, archived, failed, errors.
@@ -945,6 +985,9 @@ class Indexer:
             reader = DevinLocalReader(db_path)
             reader.check_schema()
             sessions = reader.list_sessions()
+            if recent is not None:
+                # list_sessions orders by last_activity_at ASC — keep the tail.
+                sessions = sessions[-recent:]
         except Exception as exc:
             return {"new": 0, "updated": 0, "unchanged": 0, "archived": 0,
                     "failed": 0, "errors": [f"devin_local: {exc}"]}
@@ -1009,17 +1052,20 @@ class Indexer:
                     failed += 1
                     errors.append(f"devin_local:{sid}: {exc}")
 
-            # Archive Devin Local sessions no longer in sessions.db
-            stale_ids = set(indexed.keys()) - seen_ids
-            for sid in stale_ids:
-                cur = self.conn.execute(
-                    "UPDATE conversations SET archived = 1, archived_at = datetime('now') "
-                    "WHERE cascade_id = ? AND source_type = 'devin_local' AND archived = 0",
-                    (sid,),
-                )
-                archived += cur.rowcount
-            if archived > 0:
-                self.conn.commit()
+            # Archive Devin Local sessions no longer in sessions.db.
+            # Skipped in limited (recent=) mode: unseen sessions are outside
+            # the sync window, not deleted.
+            if recent is None:
+                stale_ids = set(indexed.keys()) - seen_ids
+                for sid in stale_ids:
+                    cur = self.conn.execute(
+                        "UPDATE conversations SET archived = 1, archived_at = datetime('now') "
+                        "WHERE cascade_id = ? AND source_type = 'devin_local' AND archived = 0",
+                        (sid,),
+                    )
+                    archived += cur.rowcount
+                if archived > 0:
+                    self.conn.commit()
         finally:
             reader.close()
 

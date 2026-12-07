@@ -126,12 +126,13 @@ def _sync_and_read_page(
     kind: str | None = None,
     origin: str | None = None,
     runs_dir: Path | str | None = DEFAULT_RUNS_DIR,
+    recent: int | None = None,
 ) -> tuple[dict[str, Any], dict[str, int]]:
     """Perform one explicit sync, then read the requested page/options."""
     idx = Indexer(db_path=db_path)
     try:
         idx.init_schema()
-        sync_info = idx.sync()
+        sync_info = idx.sync(recent=recent)
         data = idx.list_conversations_page(
             limit=limit, offset=offset, project=project, kind=kind, origin=origin
         )
@@ -219,6 +220,7 @@ _CONVERSATION_PAGE_RE = re.compile(r"^/conversation/([^/]+)$")
 def make_handler(
     db_path: Path | str | None,
     runs_dir: Path | str | None = DEFAULT_RUNS_DIR,
+    recent: int | None = None,
 ) -> type[BaseHTTPRequestHandler]:
     """Build a ``BaseHTTPRequestHandler`` subclass capturing the server config.
 
@@ -241,6 +243,7 @@ def make_handler(
         _db_path = db_path
         _runs_dir = runs_dir
         _api_lock = api_lock
+        _recent = recent
 
         # Silence default noisy logging to stderr; cmd_serve prints the URL.
         def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
@@ -353,6 +356,7 @@ def make_handler(
                             limit=state["limit"],
                             offset=state["offset"],
                             runs_dir=self._runs_dir,
+                            recent=self._recent,
                             **state["filters"],
                         )
                 else:
@@ -456,6 +460,7 @@ def create_server(
     port: int,
     db_path: Path | str | None,
     runs_dir: Path | str | None = DEFAULT_RUNS_DIR,
+    recent: int | None = None,
 ) -> ThreadingHTTPServer:
     """Create a ``ThreadingHTTPServer`` bound to ``(host, port)``.
 
@@ -463,12 +468,15 @@ def create_server(
     (used by ``cmd_serve`` and by tests that need to read the effective port
     from ``server.server_address[1]`` before serving in a thread).
     """
-    handler = make_handler(db_path=db_path, runs_dir=runs_dir)
+    handler = make_handler(db_path=db_path, runs_dir=runs_dir, recent=recent)
     return ThreadingHTTPServer((host, port), handler)
 
 
 def build_initial_page(
-    db_path: Path | str | None, *, skip_sync: bool = False
+    db_path: Path | str | None,
+    *,
+    skip_sync: bool = False,
+    recent: int | None = None,
 ) -> tuple[str, dict[str, Any]]:
     """Perform the startup sync contract and render the first overview page.
 
@@ -484,7 +492,7 @@ def build_initial_page(
     try:
         idx.init_schema()
         if not skip_sync:
-            idx.sync()
+            idx.sync(recent=recent)
         data = idx.list_conversations_page(limit=DEFAULT_PAGE_LIMIT, offset=0)
         data["options"] = idx.list_filter_options()
     finally:

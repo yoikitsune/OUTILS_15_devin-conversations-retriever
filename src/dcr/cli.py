@@ -197,7 +197,7 @@ def _step_has_answered_question(step: dict[str, Any], tool_calls: list[dict[str,
 def cmd_sync(args: argparse.Namespace) -> int:
     """Sync database with Cascade .pb files and Devin Local sessions.db."""
     idx = Indexer(db_path=args.db_path)
-    result = idx.sync()
+    result = idx.sync(recent=args.recent)
     idx.close()
 
     print(f"Sync complete:")
@@ -892,7 +892,9 @@ def cmd_serve(args: argparse.Namespace) -> int:
     # Initial sync (unless --no-sync) so the first page load is up to date.
     # The page itself is re-rendered from the DB on every GET /, so we only
     # need the conversation count here for the startup message.
-    _, initial_data = build_initial_page(args.db_path, skip_sync=args.no_sync)
+    _, initial_data = build_initial_page(
+        args.db_path, skip_sync=args.no_sync, recent=args.recent
+    )
     n_convs = initial_data["total"]
 
     server = create_server(
@@ -900,6 +902,7 @@ def cmd_serve(args: argparse.Namespace) -> int:
         port=args.port,
         db_path=args.db_path,
         runs_dir=args.runs_dir or DEFAULT_RUNS_DIR,
+        recent=args.recent,
     )
     effective_port = server.server_address[1]
     url = f"http://{args.host}:{effective_port}/"
@@ -1062,6 +1065,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     # sync
     p_sync = subparsers.add_parser("sync", help="Sync database with Cascade .pb files and Devin Local sessions.db")
+    p_sync.add_argument("--recent", type=int, default=None, metavar="N",
+                        help="Only sync the N most recent conversations per source "
+                             "(stale archival disabled — dev use)")
     p_sync.set_defaults(func=cmd_sync)
 
     # search
@@ -1153,6 +1159,9 @@ def build_parser() -> argparse.ArgumentParser:
     p_serve.add_argument("--allow-network", dest="allow_network", action="store_true",
                          help="Allow binding on a non-loopback address (LAN-exposed, no auth — use with care)")
     p_serve.add_argument("--no-sync", action="store_true", help="Skip the initial sync at startup")
+    p_serve.add_argument("--recent", type=int, default=None, metavar="N",
+                         help="Limit syncs (startup + Refresh) to the N most recent "
+                              "conversations per source — dev use, disables stale archival")
     p_serve.add_argument("--open", action="store_true", help="Open the page in the default browser at startup")
     p_serve.add_argument("--runs-dir", default=None,
                          help="Directory of superviseur run.json files for the Statut column "

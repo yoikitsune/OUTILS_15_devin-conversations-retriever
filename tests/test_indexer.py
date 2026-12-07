@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import time
 from pathlib import Path
 
@@ -767,6 +768,39 @@ def test_sync_detects_new_file(indexer: Indexer, fake_cascade_dir: Path):
     assert result["new"] == 1
     assert result["unchanged"] == 2
     assert indexer.get_status()["conversation_count"] == 3
+
+
+def test_sync_recent_limits_to_newest(indexer: Indexer, tmp_path: Path):
+    """sync(recent=N) only indexes the N most recently modified .pb files."""
+    cascade_dir = tmp_path / "cascade"
+    cascade_dir.mkdir()
+    for cid in ("old-c", "mid-c", "new-c"):
+        (cascade_dir / f"{cid}.pb").write_bytes(_make_trajectory_pb(cid))
+    # Deterministic mtimes: old < mid < new.
+    base = 1_700_000_000
+    for i, cid in enumerate(("old-c", "mid-c", "new-c")):
+        os.utime(cascade_dir / f"{cid}.pb", (base + i * 100, base + i * 100))
+
+    result = indexer.sync(cascade_dir, devin_local_db=NO_DEVIN_LOCAL, recent=2)
+    assert result["new"] == 2
+    assert indexer.get_conversation("new-c") is not None
+    assert indexer.get_conversation("mid-c") is not None
+    assert indexer.get_conversation("old-c") is None
+
+
+def test_sync_recent_skips_stale_archival(indexer: Indexer, fake_cascade_dir: Path):
+    """sync(recent=N) never archives — unseen files are outside the window."""
+    indexer.sync(fake_cascade_dir, devin_local_db=NO_DEVIN_LOCAL)
+    (fake_cascade_dir / "conv-aaa.pb").unlink()
+    result = indexer.sync(fake_cascade_dir, devin_local_db=NO_DEVIN_LOCAL, recent=1)
+    assert result["archived"] == 0
+    assert indexer.get_status()["archived_count"] == 0
+
+
+def test_sync_recent_must_be_positive(indexer: Indexer, fake_cascade_dir: Path):
+    """sync(recent=0) is rejected."""
+    with pytest.raises(ValueError):
+        indexer.sync(fake_cascade_dir, devin_local_db=NO_DEVIN_LOCAL, recent=0)
 
 
 def test_sync_default_dir(indexer: Indexer, tmp_path: Path, monkeypatch):

@@ -335,6 +335,36 @@ def test_sync_devin_local_archives_deleted(indexer: Indexer, synthetic_devin_db:
     assert conv["archived"] == 1
 
 
+def test_sync_devin_local_recent(indexer: Indexer, tmp_path: Path):
+    """_sync_devin_local(recent=N) only indexes the N most active sessions."""
+    old = _sample_session("old-slug")
+    old["last_activity_at"] = 1000
+    new = _sample_session("new-slug")
+    new["last_activity_at"] = 2000
+    db_path = tmp_path / "sessions.db"
+    _build_sessions_db(db_path, [old, new])
+
+    result = indexer._sync_devin_local(db_path, recent=1)
+    assert result["new"] == 1
+    assert indexer.get_conversation("new-slug") is not None
+    assert indexer.get_conversation("old-slug") is None
+
+
+def test_sync_devin_local_recent_skips_archival(indexer: Indexer, tmp_path: Path):
+    """_sync_devin_local(recent=N) never archives — unseen sessions are outside the window."""
+    db_path = tmp_path / "sessions.db"
+    _build_sessions_db(db_path, [_sample_session()])
+    indexer._sync_devin_local(db_path)
+    conn = sqlite3.connect(str(db_path))
+    conn.execute("DELETE FROM message_nodes WHERE session_id = 'test-slug'")
+    conn.execute("DELETE FROM sessions WHERE id = 'test-slug'")
+    conn.commit()
+    conn.close()
+    result = indexer._sync_devin_local(db_path, recent=1)
+    assert result["archived"] == 0
+    assert indexer.get_status()["archived_count"] == 0
+
+
 def test_sync_devin_local_missing_db(indexer: Indexer, tmp_path: Path):
     """_sync_devin_local returns empty result when sessions.db doesn't exist."""
     result = indexer._sync_devin_local(tmp_path / "nonexistent.db")
