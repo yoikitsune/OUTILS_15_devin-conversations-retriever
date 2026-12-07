@@ -1,6 +1,6 @@
 # AGENTS.md — Devin Conversations Retriever
 
-> CLI tool to decrypt, index, and permanently archive local Windsurf Cascade conversation histories. The SQLite database is a permanent archive — conversations are never deleted.
+> CLI tool to decrypt, index, and permanently archive local Cascade and Devin Local conversation histories. The SQLite database is a permanent archive — conversations are never deleted.
 
 ## Quick Start
 
@@ -19,6 +19,9 @@ python -m venv .venv
 
 .venv/bin/dcr status      # Linux/macOS
 .venv\Scripts\dcr status  # Windows
+
+# Fast deterministic tests (real-data tests are skipped by default)
+.venv/bin/pytest tests/ -q
 ```
 
 ## Tech Stack
@@ -34,8 +37,8 @@ python -m venv .venv
 ```
 .
 ├── AGENTS.md              # You are here — entry point for AI agents
-├── .devin/                # Cascade configuration
-│   ├── AGENTS.md          # Cascade-specific instructions
+├── .devin/                # Devin configuration
+│   ├── AGENTS.md          # Devin configuration instructions (scoped to .devin/)
 │   └── rules/             # Behavioral rules
 ├── docs/
 │   ├── index.md           # Source-of-truth router
@@ -61,6 +64,7 @@ python -m venv .venv
 │   ├── install-skills.ps1 # Skill install (Windows, junctions)
 │   └── check_devin_schema.py  # Devin Local schema compatibility checker
 ├── tests/
+│   ├── conftest.py       # Test isolation + opt-in real-data lane
 │   ├── test_decrypt.py
 │   ├── test_parser.py
 │   ├── test_indexer.py
@@ -84,7 +88,7 @@ python -m venv .venv
 
 - Don't create files in `.windsurf/` — use `.devin/` instead
 - Don't commit `artifacts/` — it contains decrypted user data
-- Don't add generic coding rules — they're already in Cascade's training data
+- Don't add generic coding rules — they're already in the agent's training data
 - Don't skip tests — every module must have corresponding test files
 
 ## Current State

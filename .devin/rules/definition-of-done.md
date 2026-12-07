@@ -1,6 +1,6 @@
 ---
 trigger: model_decision
-description: Quand Cascade s'apprete a marquer un milestone comme termine dans progress.md
+description: Quand Devin s'apprete a marquer un milestone comme termine dans progress.md
 ---
 
 <definition_of_done>

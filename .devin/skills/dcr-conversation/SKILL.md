@@ -7,7 +7,7 @@ description: Retrieve and inject past conversation context from the dcr archive.
 
 ## Objectif
 
-Permettre à Cascade de **retrouver et injecter du contexte** depuis l'archive permanente des conversations (`dcr`). L'archive contient **toutes** les conversations Cascade (`.pb`) et Devin Local (`sessions.db`) — y compris celles supprimées par Windsurf/Devin Desktop.
+Permettre à Devin de **retrouver et injecter du contexte** depuis l'archive permanente des conversations (`dcr`). L'archive contient **toutes** les conversations Cascade (`.pb`) et Devin Local (`sessions.db`) — y compris celles supprimées par Windsurf/Devin Desktop.
 
 ## Quand utiliser ce skill
 
@@ -38,7 +38,7 @@ command -v dcr >/dev/null 2>&1 && echo OK || echo MISSING
 - **Si OK** → continuer avec les commandes `dcr ...` ci-dessous.
 - **Si MISSING** → utiliser le fallback à chemin absolu :
   ```bash
-  /home/julien/Sources/devin-conversations-retriever/.venv/bin/dcr <command>
+  /home/julien/Projets/Outils/devin-conversations-retriever/.venv/bin/dcr <command>
   ```
 - **Si le fallback n'existe pas non plus** → demander à l'utilisateur de lancer `./scripts/install-skills.sh` depuis le repo `devin-conversations-retriever`. **Ne jamais lancer `find /` pour localiser le binaire** — c'est lent, bruyant, et le binaire ne peut être qu'à `~/.local/bin/dcr` ou dans le venv du repo. Si ces deux emplacements ne le contiennent pas, demander à l'utilisateur.
 
@@ -141,7 +141,7 @@ Selon la demande de l'utilisateur :
 - `dcr` utilise des **IDs numériques** (1, 2, 3...) pour `show` et `export`
 - Les UUIDs Cascade (format `586311a4-...`) fonctionnent aussi avec `show`/`export`
 - Les slugs Devin Local (format `apple-pomelo`) fonctionnent aussi
-- **Ne jamais** passer un ID numérique `dcr` à `trajectory_search` — confusion fréquente
+- **Ne pas confondre** les IDs numériques `dcr` avec les identifiants internes des sources ; `trajectory_search` était un outil Cascade EOL et ne doit plus être utilisé
 
 ## Limites
 
@@ -181,7 +181,7 @@ dcr search "progress.md" -s tool_calls
 ### Exemple 4 : "Montre-moi toutes mes conversations sur le projet devin-conversations-retriever"
 
 ```bash
-dcr list -p /home/julien/Sources/devin-conversations-retriever -l 20
+dcr list -p /home/julien/Projets/Outils/devin-conversations-retriever -l 20
 ```
 
 → Liste les 20 conversations les plus récentes sur ce projet.

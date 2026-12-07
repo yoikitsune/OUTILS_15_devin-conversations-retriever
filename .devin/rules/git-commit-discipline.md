@@ -1,6 +1,6 @@
 ---
 trigger: model_decision
-description: Quand Cascade s'apprete a faire un git commit ou a terminer une feature/milestone
+description: Quand Devin s'apprete a faire un git commit ou a terminer une feature/milestone
 ---
 
 <git_commit_discipline>

@@ -175,3 +175,66 @@ Lors de la planification de M8 Phase 1A, l'utilisateur a ressenti le besoin d'é
 - Modification de `.devin/rules/test-with-code.md`
 - Modification de `.devin/rules/git-commit-discipline.md`
 - Création de `.devin/rules/task-sequencing.md`
+
+## ERR-012 : Migration de la mémoire projet inachevée
+
+**Catégorie** : process-gap
+**Date** : 2026-12-07
+**Conversation source** : session d'optimisation de configuration Devin
+
+### Erreur
+Les fichiers de mémoire avaient été déplacés de `.devin/skills/cascade-self-config/references/` vers `.devin/memory/devin-self-config/`, mais l'ancien emplacement restait en suppression non commitée et le nouvel emplacement était untracked. Un clone propre ne contenait donc pas la mémoire projet.
+
+### Correction appliquée
+Finalisation de la migration dans git : suppression des anciennes copies trackées et ajout de `.devin/memory/devin-self-config/`.
+
+### Artifact créé
+- `.devin/memory/devin-self-config/diagnostic-catalog.md`
+- `.devin/memory/devin-self-config/project-tooling.md`
+
+## ERR-013 : Workflow `/end-session` legacy non découvert comme skill
+
+**Catégorie** : deprecated
+**Date** : 2026-12-07
+**Conversation source** : session d'optimisation de configuration Devin
+
+### Erreur
+`.devin/workflows/end-session.md` utilisait l'ancien format Cascade. La documentation actuelle n'expose plus les workflows comme mécanisme Devin Local, et `devin skills list` ne montrait pas `/end-session`.
+
+### Correction appliquée
+Conversion en skill `.devin/skills/end-session/SKILL.md` avec frontmatter valide et invocation `/end-session`.
+
+### Artifact créé
+- `.devin/skills/end-session/SKILL.md`
+- suppression de `.devin/workflows/end-session.md`
+
+## ERR-014 : Vocabulaire et chemins Cascade obsolètes
+
+**Catégorie** : deprecated
+**Date** : 2026-12-07
+**Conversation source** : session d'optimisation de configuration Devin
+
+### Erreur
+Plusieurs artifacts parlaient encore de Cascade comme agent courant, mentionnaient `trajectory_search`, ou utilisaient l'ancien chemin `/home/julien/Sources/devin-conversations-retriever`. Les descriptions `model_decision` étaient donc moins alignées avec les prompts actuels.
+
+### Correction appliquée
+Nettoyage ciblé des descriptions de rules, du skill `dcr-conversation`, du root `AGENTS.md` et de `project-tooling.md`. Les mentions de Cascade comme source historique `.pb` sont conservées.
+
+### Artifact créé
+- modifications de rules, `AGENTS.md`, `.devin/AGENTS.md` et `.devin/skills/dcr-conversation/SKILL.md`
+
+## ERR-015 : `.devin/AGENTS.md` dupliquait le contexte projet racine
+
+**Catégorie** : best-practice
+**Date** : 2026-12-07
+**Conversation source** : session d'optimisation de configuration Devin
+
+### Erreur
+`.devin/AGENTS.md` répétait commandes, structure et key files déjà présents dans le `AGENTS.md` racine, alors qu'il n'est chargé que pour `.devin/**`. Cela augmentait le coût de maintenance sans améliorer le contexte des sessions de code.
+
+### Correction appliquée
+Réécriture en contexte court spécialisé configuration : inventaire des rules/skills, mémoire `devin-self-config`, conventions de création d'artifacts.
+
+### Artifact créé
+- modification de `.devin/AGENTS.md`
+

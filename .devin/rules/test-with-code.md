@@ -1,6 +1,6 @@
 ---
 trigger: model_decision
-description: Quand Cascade implemente un module dans src/dcr/ ou modifie du code Python
+description: Quand Devin implemente un module dans src/dcr/ ou modifie du code Python
 ---
 
 <test_with_code>

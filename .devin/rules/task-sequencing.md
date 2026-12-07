@@ -1,6 +1,6 @@
 ---
 trigger: model_decision
-description: Quand Cascade implemente une phase multi-taches (ex: M8 Phase 1A) pour eviter qu'elle aille trop vite et que le LLM prenne des decisions non validees
+description: Quand Devin implemente une phase multi-taches et pourrait aller trop vite ou prendre des decisions non validees
 ---
 
 <task_sequencing>
