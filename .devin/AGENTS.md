@@ -33,9 +33,10 @@ python3 -m venv .venv
 python -m venv .venv
 .venv\Scripts\pip install -e ".[dev]"
 
-# Test
-.venv/bin/pytest tests/ -v          # Linux/macOS
-.venv\Scripts\pytest tests/ -v      # Windows
+# Test — deterministic lane (real-data tests skipped by default)
+.venv/bin/pytest tests/ -v                         # Linux/macOS
+.venv\Scripts\pytest tests/ -v                     # Windows
+.venv/bin/python -m pytest tests/ -v --run-real -m real  # real-data smoke lane (opt-in)
 
 # CLI
 .venv/bin/dcr sync                  # Linux/macOS

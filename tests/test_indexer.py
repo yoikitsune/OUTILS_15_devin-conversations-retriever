@@ -563,12 +563,29 @@ def test_context_manager(tmp_path: Path):
 # --- Real data tests ---
 
 
+def _smallest_real_pb_files(real_pb_dir: Path, count: int = 2) -> list[Path]:
+    """Return the smallest real .pb files to keep real-data tests bounded."""
+    return sorted(real_pb_dir.glob("*.pb"), key=lambda p: p.stat().st_size)[:count]
+
+
+def _copy_real_pb_sample(real_pb_dir: Path, tmp_path: Path, count: int = 2) -> Path:
+    """Copy a small sample of real .pb files into a temporary directory."""
+    import shutil
+
+    sample_dir = tmp_path / "real-pb-sample"
+    sample_dir.mkdir()
+    for pb_path in _smallest_real_pb_files(real_pb_dir, count=count):
+        shutil.copy2(pb_path, sample_dir / pb_path.name)
+    return sample_dir
+
+
+@pytest.mark.real
 def test_index_real_file(real_pb_dir: Path | None, tmp_path: Path):
     """Index a real .pb file end-to-end."""
     if real_pb_dir is None:
         pytest.skip("No .pb files available")
 
-    pb_files = sorted(real_pb_dir.glob("*.pb"))
+    pb_files = _smallest_real_pb_files(real_pb_dir, count=1)
     if not pb_files:
         pytest.skip("No .pb files available")
 
@@ -588,20 +605,22 @@ def test_index_real_file(real_pb_dir: Path | None, tmp_path: Path):
     idx.close()
 
 
+@pytest.mark.real
 def test_index_directory_incremental(real_pb_dir: Path | None, tmp_path: Path):
     """Index a directory, then re-run to verify incremental skip."""
     if real_pb_dir is None:
         pytest.skip("No .pb files available")
 
     idx = Indexer(db_path=tmp_path / "real.db")
+    sample_dir = _copy_real_pb_sample(real_pb_dir, tmp_path)
 
-    # First pass: index all
-    ok1, skip1, fail1, errors1 = idx.index_directory(real_pb_dir, force=True)
+    # First pass: index the bounded sample
+    ok1, skip1, fail1, errors1 = idx.index_directory(sample_dir, force=True)
     assert fail1 == 0, f"Errors: {errors1}"
     assert ok1 > 0
 
     # Second pass: should skip all (incremental)
-    ok2, skip2, fail2, errors2 = idx.index_directory(real_pb_dir, force=False)
+    ok2, skip2, fail2, errors2 = idx.index_directory(sample_dir, force=False)
     assert ok2 == 0
     assert skip2 == ok1
     assert fail2 == 0
@@ -768,17 +787,19 @@ def test_sync_default_dir(indexer: Indexer, tmp_path: Path, monkeypatch):
     assert indexer.get_status()["archived_count"] == 0
 
 
+@pytest.mark.real
 def test_sync_real_data(real_pb_dir: Path | None, tmp_path: Path):
     """sync() works on real .pb files."""
     if real_pb_dir is None:
         pytest.skip("No .pb files available")
 
     idx = Indexer(db_path=tmp_path / "real.db")
-    result = idx.sync(real_pb_dir, devin_local_db=NO_DEVIN_LOCAL)
+    sample_dir = _copy_real_pb_sample(real_pb_dir, tmp_path)
+    result = idx.sync(sample_dir, devin_local_db=NO_DEVIN_LOCAL)
     assert result["failed"] == 0, f"Errors: {result['errors']}"
     assert result["new"] > 0
 
-    result2 = idx.sync(real_pb_dir, devin_local_db=NO_DEVIN_LOCAL)
+    result2 = idx.sync(sample_dir, devin_local_db=NO_DEVIN_LOCAL)
     assert result2["new"] == 0
     assert result2["updated"] == 0
     assert result2["unchanged"] == result["new"]

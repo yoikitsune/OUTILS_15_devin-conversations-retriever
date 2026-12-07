@@ -248,6 +248,7 @@ def test_required_tables_covers_all_dcr_reads():
 # --- Real data tests ---
 
 
+@pytest.mark.real
 def test_real_check_schema(real_db: Path | None):
     """check_schema works on the real sessions.db."""
     if real_db is None:
@@ -261,6 +262,7 @@ def test_real_check_schema(real_db: Path | None):
         assert info["ok"], f"Real DB missing {table} columns: {info['missing_columns']}"
 
 
+@pytest.mark.real
 def test_real_schema_version_matches_known(real_db: Path | None):
     """The real sessions.db schema version matches what dcr was built against.
 

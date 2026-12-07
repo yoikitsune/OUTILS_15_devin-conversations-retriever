@@ -78,13 +78,17 @@ def db_path(tmp_path: Path, sample_trajectory: TrajectoryInfo) -> Path:
 
 @pytest.fixture
 def real_db(tmp_path: Path) -> Path | None:
-    """Create a DB from real .pb files if available."""
+    """Create a DB from a bounded sample of real .pb files if available."""
     cascade_dir = Path.home() / ".codeium/windsurf/cascade"
-    if not cascade_dir.exists() or not list(cascade_dir.glob("*.pb")):
+    if not cascade_dir.exists():
+        return None
+    pb_files = sorted(cascade_dir.glob("*.pb"), key=lambda p: p.stat().st_size)[:3]
+    if not pb_files:
         return None
     db = tmp_path / "real.db"
     idx = Indexer(db_path=db)
-    idx.index_directory(cascade_dir, force=True)
+    for pb_path in pb_files:
+        idx.index_file(pb_path)
     idx.close()
     return db
 
@@ -398,11 +402,28 @@ def test_cli_sync(tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatc
 # --- Real data tests ---
 
 
+def _first_indexed_token(db_path: Path) -> str | None:
+    """Pick a searchable token from indexed real data instead of assuming one."""
+    import re
+
+    idx = Indexer(db_path=db_path)
+    rows = idx.conn.execute(
+        "SELECT content_text FROM steps WHERE content_text IS NOT NULL"
+    ).fetchall()
+    idx.close()
+    for (content,) in rows:
+        tokens = re.findall(r"[A-Za-zÀ-ÿ]{5,}", content or "")
+        if tokens:
+            return tokens[0]
+    return None
+
+
+@pytest.mark.real
 def test_cli_status_real(real_db: Path | None, capsys: pytest.CaptureFixture[str]):
     """status on real database."""
     if real_db is None:
         pytest.skip("No .pb files available")
-    ret = main(["--db", str(real_db), "status"])
+    ret = main(["--db", str(real_db), "status", "--no-sync"])
     assert ret == 0
     out = capsys.readouterr().out
     assert "Conversations:" in out
@@ -410,6 +431,7 @@ def test_cli_status_real(real_db: Path | None, capsys: pytest.CaptureFixture[str
     assert any(c.isdigit() and int(c) > 0 for c in out.split())
 
 
+@pytest.mark.real
 def test_cli_list_real(real_db: Path | None, capsys: pytest.CaptureFixture[str]):
     """list on real database."""
     if real_db is None:
@@ -420,17 +442,22 @@ def test_cli_list_real(real_db: Path | None, capsys: pytest.CaptureFixture[str])
     assert "Total:" in out
 
 
+@pytest.mark.real
 def test_cli_search_real(real_db: Path | None, capsys: pytest.CaptureFixture[str]):
     """search on real database."""
     if real_db is None:
         pytest.skip("No .pb files available")
-    ret = main(["--db", str(real_db), "search", "the", "--no-sync", "-l", "5"])
+    token = _first_indexed_token(real_db)
+    if token is None:
+        pytest.skip("No searchable token in bounded real sample")
+    ret = main(["--db", str(real_db), "search", token, "--no-sync", "-l", "5"])
     assert ret == 0
     out = capsys.readouterr().out
     # Should find results in real data
     assert "Found" in out
 
 
+@pytest.mark.real
 def test_cli_html_real(real_db: Path | None, tmp_path: Path, capsys: pytest.CaptureFixture[str]):
     """html on real database."""
     if real_db is None:
@@ -540,6 +567,7 @@ def test_cli_export_prefix(db_path: Path, capsys: pytest.CaptureFixture[str]):
     assert "cascade-001" in out
 
 
+@pytest.mark.real
 def test_cli_export_real(real_db: Path | None, capsys: pytest.CaptureFixture[str]):
     """export on real database produces markdown with full content."""
     if real_db is None:

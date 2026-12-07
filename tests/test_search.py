@@ -328,44 +328,82 @@ def test_escape_fts_query_empty():
 # --- Real data tests ---
 
 
+def _copy_real_pb_sample(real_pb_dir: Path, tmp_path: Path, count: int = 2) -> Path:
+    """Copy the smallest real .pb files into a temporary bounded sample."""
+    import shutil
+
+    sample_dir = tmp_path / "real-pb-sample"
+    sample_dir.mkdir()
+    pb_files = sorted(real_pb_dir.glob("*.pb"), key=lambda p: p.stat().st_size)[:count]
+    for pb_path in pb_files:
+        shutil.copy2(pb_path, sample_dir / pb_path.name)
+    return sample_dir
+
+
+def _first_indexed_token(engine: SearchEngine) -> str | None:
+    """Pick a token from indexed content instead of assuming a word exists."""
+    import re
+
+    rows = engine.indexer.conn.execute(
+        "SELECT content_text FROM steps WHERE content_text IS NOT NULL"
+    ).fetchall()
+    for (content,) in rows:
+        tokens = re.findall(r"[A-Za-zÀ-ÿ]{5,}", content or "")
+        if tokens:
+            return tokens[0]
+    return None
+
+
+@pytest.mark.real
 def test_search_real_data(real_pb_dir: Path | None, tmp_path: Path):
     """Search works on real indexed data."""
     if real_pb_dir is None:
         pytest.skip("No .pb files available")
 
     engine = SearchEngine(db_path=tmp_path / "real.db", auto_sync=False)
-    engine.indexer.index_directory(real_pb_dir, force=True)
+    sample_dir = _copy_real_pb_sample(real_pb_dir, tmp_path)
+    engine.indexer.index_directory(sample_dir, force=True)
 
-    # Search for a common term
-    results = engine.search("the")
+    token = _first_indexed_token(engine)
+    if token is None:
+        engine.close()
+        pytest.skip("No searchable token in bounded real sample")
+
+    results = engine.search(token)
     assert results.total > 0
     assert len(results.results) > 0
 
     # Search with project filter
-    convs = engine.list_conversations() if hasattr(engine, "list_conversations") else []
     if engine.indexer.list_conversations():
         first = engine.indexer.list_conversations(limit=1)[0]
         if first["project_path"]:
-            project_results = engine.search("the", project=first["project_path"])
+            project_results = engine.search(token, project=first["project_path"])
             assert all(r.project_path == first["project_path"] for r in project_results.results)
 
     engine.close()
 
 
+@pytest.mark.real
 def test_search_real_data_conversations(real_pb_dir: Path | None, tmp_path: Path):
     """search_conversations works on real data."""
     if real_pb_dir is None:
         pytest.skip("No .pb files available")
 
     engine = SearchEngine(db_path=tmp_path / "real.db", auto_sync=False)
-    engine.indexer.index_directory(real_pb_dir, force=True)
+    sample_dir = _copy_real_pb_sample(real_pb_dir, tmp_path)
+    engine.indexer.index_directory(sample_dir, force=True)
 
-    convs = engine.search_conversations("error", limit=5)
+    token = _first_indexed_token(engine)
+    if token is None:
+        engine.close()
+        pytest.skip("No searchable token in bounded real sample")
+    convs = engine.search_conversations(token, limit=5)
     assert len(convs) <= 5
     for c in convs:
         assert "cascade_id" in c
         assert "title" in c
         assert "best_snippet" in c
+    engine.close()
 
 
 # --- Phase 2: source_type filter + tool_calls search ---

@@ -238,11 +238,15 @@ sessions.db → devin_local.py → indexer.py (same unified schema)
 ## Development
 
 ```bash
-# Run tests (Linux/macOS)
+# Run deterministic tests (Linux/macOS; real-data tests are skipped)
 .venv/bin/pytest tests/ -v
 
-# Run tests (Windows)
+# Run deterministic tests (Windows)
 .venv\Scripts\pytest tests/ -v
+
+# Run real-data smoke tests explicitly (local Cascade/Devin data)
+.venv/bin/python -m pytest tests/ -v --run-real -m real        # Linux/macOS
+.venv\Scripts\python -m pytest tests/ -v --run-real -m real  # Windows
 
 # Run specific module tests
 .venv/bin/pytest tests/test_search.py -v        # Linux/macOS
@@ -258,7 +262,7 @@ sessions.db → devin_local.py → indexer.py (same unified schema)
 - **CLI**: `argparse`
 - **HTTP server**: stdlib `http.server` (interactive overview — ADR-0010, no new dependency)
 - **Backup**: `sqlite3.Connection.backup()` (online backup API — ADR-0013, WAL-safe)
-- **Testing**: `pytest` (292 tests)
+- **Testing**: `pytest` (deterministic default lane + opt-in real-data smoke lane)
 
 ## Sources
 

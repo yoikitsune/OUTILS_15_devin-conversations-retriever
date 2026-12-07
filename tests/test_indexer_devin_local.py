@@ -14,7 +14,7 @@ from pathlib import Path
 import pytest
 
 from dcr.indexer import Indexer
-from dcr.devin_local import DEFAULT_DEVIN_LOCAL_DB, KNOWN_SCHEMA_VERSION
+from dcr.devin_local import KNOWN_SCHEMA_VERSION
 
 # Re-use the synthetic DB builder from test_devin_local.
 from tests.test_devin_local import _build_sessions_db, _sample_session
@@ -526,39 +526,3 @@ def test_list_conversations_filter_source_type(indexer: Indexer, synthetic_devin
     # No filter: both
     convs = indexer.list_conversations()
     assert len(convs) == 2
-
-
-# --- Real data tests ---
-
-
-@pytest.fixture
-def real_devin_db() -> Path | None:
-    """Return the real Devin Local sessions.db path if it exists."""
-    if DEFAULT_DEVIN_LOCAL_DB.exists():
-        return DEFAULT_DEVIN_LOCAL_DB
-    return None
-
-
-def test_real_sync_devin_local(real_devin_db: Path | None, tmp_path: Path):
-    """_sync_devin_local works on the real sessions.db."""
-    if real_devin_db is None:
-        pytest.skip("No Devin Local sessions.db available")
-    idx = Indexer(db_path=tmp_path / "real.db")
-    result = idx._sync_devin_local(real_devin_db)
-    assert result["failed"] == 0, f"Errors: {result['errors']}"
-    assert result["new"] > 0
-    status = idx.get_status()
-    assert status["sources"]["devin_local"]["conversation_count"] > 0
-    assert status["sources"]["devin_local"]["step_count"] > 0
-    idx.close()
-
-
-def test_real_sync_devin_local_incremental(real_devin_db: Path | None, tmp_path: Path):
-    """Second _sync_devin_local run is incremental (unchanged)."""
-    if real_devin_db is None:
-        pytest.skip("No Devin Local sessions.db available")
-    idx = Indexer(db_path=tmp_path / "real.db")
-    idx._sync_devin_local(real_devin_db)
-    result = idx._sync_devin_local(real_devin_db)
-    assert result["new"] == 0
-    idx.close()

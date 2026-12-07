@@ -490,6 +490,7 @@ def test_reader_readonly_mode(synthetic_db: Path):
 # --- Real data tests ---
 
 
+@pytest.mark.real
 def test_real_reader_list_sessions(real_db: Path | None):
     """list_sessions works on the real sessions.db."""
     if real_db is None:
@@ -499,6 +500,7 @@ def test_real_reader_list_sessions(real_db: Path | None):
     assert len(sessions) > 0
 
 
+@pytest.mark.real
 def test_real_reader_read_session(real_db: Path | None):
     """read_session produces a valid TrajectoryInfo on real data."""
     if real_db is None:

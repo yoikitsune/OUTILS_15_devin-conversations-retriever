@@ -106,16 +106,17 @@ def real_bin_path() -> Path | None:
     p = Path("artifacts/decrypted/155522f6.bin")
     if p.exists():
         return p
-    # Try decrypting one
+    # Try decrypting the smallest one to keep the real-data lane bounded.
     cascade_dir = Path.home() / ".codeium/windsurf/cascade"
-    pb_files = sorted(cascade_dir.glob("*.pb"))
+    pb_files = sorted(cascade_dir.glob("*.pb"), key=lambda p: p.stat().st_size)
     if not pb_files:
         return None
     from dcr.decrypt import decrypt_file
 
     out = Path("artifacts/decrypted") / (pb_files[0].stem + ".bin")
     out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_bytes(decrypt_file(pb_files[0]))
+    if not out.exists():
+        out.write_bytes(decrypt_file(pb_files[0]))
     return out
 
 
@@ -348,6 +349,7 @@ def test_parse_title_fallback():
 # --- Real data test ---
 
 
+@pytest.mark.real
 def test_parse_real_file(real_bin_path: Path | None):
     """Parse a real decrypted .bin file and check basic structure."""
     if real_bin_path is None:
@@ -363,6 +365,7 @@ def test_parse_real_file(real_bin_path: Path | None):
     assert has_text, "No step has extractable text"
 
 
+@pytest.mark.real
 def test_parse_real_file_rounds_have_prompts(real_bin_path: Path | None):
     """Rounds from real data should have non-empty prompts."""
     if real_bin_path is None:

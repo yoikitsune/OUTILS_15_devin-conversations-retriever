@@ -13,7 +13,6 @@ from __future__ import annotations
 
 import json
 import threading
-import time
 import urllib.request
 import urllib.error
 from http.server import ThreadingHTTPServer
@@ -112,12 +111,14 @@ class _ServerCtx:
         self.server = server
         self.port = server.server_address[1]
         self.base = f"http://127.0.0.1:{self.port}"
-        self._thread = threading.Thread(target=server.serve_forever, daemon=True)
+        self._thread = threading.Thread(
+            target=lambda: server.serve_forever(poll_interval=0.01),
+            daemon=True,
+        )
 
     def __enter__(self) -> "_ServerCtx":
         self._thread.start()
-        # Give the thread a moment to enter serve_forever.
-        time.sleep(0.05)
+        # The socket is already bound; connections queue until serve_forever starts.
         return self
 
     def __exit__(self, *exc: object) -> None:

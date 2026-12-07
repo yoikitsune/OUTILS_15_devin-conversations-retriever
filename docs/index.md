@@ -60,8 +60,11 @@ Windsurf/Devin Desktop stores conversation histories locally. Cascade uses encry
 ## Verification
 
 ```bash
-# Run all tests (337 tests collected; real-data tests depend on local sources)
+# Run the deterministic test lane (real-data tests are skipped by default)
 .venv/bin/python -m pytest tests/ -v
+
+# Run the real-data smoke lane explicitly (local Cascade/Devin data, opt-in)
+.venv/bin/python -m pytest tests/ -v --run-real -m real
 
 # Schema compatibility check
 python scripts/check_devin_schema.py         # human-readable
