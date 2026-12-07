@@ -83,5 +83,5 @@ non-interactif.
 
 ## References
 
-- Plan : `PLAN_serve.md`
+- Plan initial : `PLAN_serve.md` (artefact de processus retire du main le 2026-12-07 ; visible dans l'historique git)
 - ADR-0004 : CLI + Skill over MCP server (décision complétée, non supersedée)

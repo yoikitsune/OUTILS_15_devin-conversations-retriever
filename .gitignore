@@ -29,5 +29,7 @@ venv/
 .DS_Store
 Thumbs.db
 
-# Pair-programming-agentic cycle (pp-plan flag — local only)
-.pp/
+# Local runtime/tooling artifacts
+.playwright-mcp/
+.devin/clickup.env
+.devin/config.local.json

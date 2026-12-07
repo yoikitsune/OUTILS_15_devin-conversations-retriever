@@ -1,6 +1,6 @@
 # docs/index.md — Source-of-Truth Router
 
-> Last updated: 2026-12-03 (pagination serveur + contrat sync explicite — ADR-0014)
+> Last updated: 2026-12-07 (lanes de tests déterministe/réelle + nettoyage pp)
 
 ## Project
 
