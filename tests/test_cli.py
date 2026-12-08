@@ -1365,3 +1365,36 @@ def test_cli_export_no_pending_section_when_answered(answered_question_db: Path,
     assert ret == 0
     out = capsys.readouterr().out
     assert "Pending questions" not in out
+
+
+def test_cli_list_auto_sync_visible_on_stderr(db_path: Path, capsys: pytest.CaptureFixture[str]):
+    """Implicit auto-sync announces itself on stderr — a minutes-long full sync
+    on a fresh database must not block in silence."""
+    ret = main(["--db", str(db_path), "list"])
+    assert ret == 0
+    assert "syncing index" in capsys.readouterr().err
+
+
+def test_cli_list_no_sync_stays_silent(db_path: Path, capsys: pytest.CaptureFixture[str]):
+    """--no-sync skips the sync and its stderr notice."""
+    ret = main(["--db", str(db_path), "list", "--no-sync"])
+    assert ret == 0
+    assert "syncing index" not in capsys.readouterr().err
+
+
+def test_cli_export_auto_sync_runs_once(
+    db_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+):
+    """The show/export id resolution must not trigger a second sync in the command."""
+    calls = []
+    original = Indexer.sync
+
+    def counting_sync(self, *args, **kwargs):
+        calls.append(1)
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(Indexer, "sync", counting_sync)
+    ret = main(["--db", str(db_path), "export", "cascade-001"])
+    assert ret == 0
+    assert len(calls) == 1
+

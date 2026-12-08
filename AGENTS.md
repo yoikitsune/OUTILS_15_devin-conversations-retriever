@@ -24,6 +24,13 @@ python -m venv .venv
 .venv/bin/pytest tests/ -q
 ```
 
+> **Dev loop on a fresh `.dcr-dev` database** — read commands (`list`, `show`,
+> `export`, `search`…) auto-sync implicitly, and a first full sync indexes
+> everything (minutes, gigabytes, previously in total silence — the sync now
+> announces itself on stderr). For cheap iterations: sync once explicitly
+> (`./scripts/dcr-dev sync --recent N` for a bounded window), then use
+> `--no-sync` on read commands.
+
 ## Tech Stack
 
 - **Language**: Python 3.10+

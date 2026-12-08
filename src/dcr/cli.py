@@ -16,6 +16,7 @@ import argparse
 import datetime
 import html as html_mod
 import sys
+import time
 from datetime import datetime as dt
 from pathlib import Path
 from typing import Any, Sequence
@@ -194,6 +195,27 @@ def _step_has_answered_question(step: dict[str, Any], tool_calls: list[dict[str,
     return False
 
 
+def _auto_sync(idx: Indexer) -> None:
+    """Synchronize the index with stderr visibility.
+
+    Read commands auto-sync implicitly; a full sync on a fresh database can
+    take minutes and write gigabytes. Silence was the trap — nothing explained
+    why the command was blocking.
+    """
+    print("syncing index… (--no-sync to skip)", file=sys.stderr)
+    started = time.time()
+    result = idx.sync()
+    elapsed = time.time() - started
+    n = result.get("new", 0)
+    u = result.get("updated", 0)
+    a = result.get("archived", 0)
+    if n or u or a or elapsed > 2:
+        print(
+            f"sync: +{n} new, {u} updated, {a} archived ({elapsed:.1f} s)",
+            file=sys.stderr,
+        )
+
+
 def cmd_sync(args: argparse.Namespace) -> int:
     """Sync database with Cascade .pb files and Devin Local sessions.db."""
     idx = Indexer(db_path=args.db_path)
@@ -228,6 +250,8 @@ def cmd_sync(args: argparse.Namespace) -> int:
 
 def cmd_search(args: argparse.Namespace) -> int:
     """Full-text search conversations."""
+    if not args.no_sync:
+        print("syncing index… (--no-sync to skip)", file=sys.stderr)
     engine = SearchEngine(db_path=args.db_path, auto_sync=not args.no_sync)
     results = engine.search(
         query=args.query,
@@ -275,7 +299,7 @@ def cmd_list(args: argparse.Namespace) -> int:
     idx = Indexer(db_path=args.db_path)
     idx.init_schema()
     if not args.no_sync:
-        idx.sync()
+        _auto_sync(idx)
     convs = idx.list_conversations(
         limit=args.limit,
         project=args.project,
@@ -312,7 +336,7 @@ def cmd_show(args: argparse.Namespace) -> int:
     idx = Indexer(db_path=args.db_path)
     idx.init_schema()
     if not args.no_sync:
-        idx.sync()
+        _auto_sync(idx)
     conv = idx.get_conversation(args.cascade_id)
     idx.close()
 
@@ -562,7 +586,7 @@ def cmd_export(args: argparse.Namespace) -> int:
     idx = Indexer(db_path=args.db_path)
     idx.init_schema()
     if not args.no_sync:
-        idx.sync()
+        _auto_sync(idx)
     conv = idx.get_conversation(args.cascade_id)
     idx.close()
 
@@ -895,7 +919,7 @@ def cmd_status(args: argparse.Namespace) -> int:
     idx = Indexer(db_path=args.db_path)
     idx.init_schema()
     if not args.no_sync:
-        idx.sync()
+        _auto_sync(idx)
     status = idx.get_status()
     idx.close()
 
@@ -944,7 +968,7 @@ def cmd_html(args: argparse.Namespace) -> int:
     idx = Indexer(db_path=args.db_path)
     idx.init_schema()
     if not args.no_sync:
-        idx.sync()
+        _auto_sync(idx)
     convs = idx.list_conversations(limit=500)
     idx.close()
 
@@ -1031,7 +1055,7 @@ def cmd_pack(args: argparse.Namespace) -> int:
     idx = Indexer(db_path=args.db_path)
     idx.init_schema()
     if not args.no_sync:
-        idx.sync()
+        _auto_sync(idx)
 
     cascade_ids = args.cascade_ids if args.cascade_ids else None
     bundle = pack_conversations(
@@ -1335,7 +1359,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         idx = Indexer(db_path=args.db_path)
         idx.init_schema()
         if not args.no_sync:
-            idx.sync()
+            _auto_sync(idx)
+            # Le sync est fait : la commande ne doit pas le rejouer une
+            # seconde fois (double sync systématique sur show/export).
+            args.no_sync = True
         # Try numeric DB id first
         if args.cascade_id.isdigit():
             conv = idx.get_conversation_by_db_id(int(args.cascade_id))
