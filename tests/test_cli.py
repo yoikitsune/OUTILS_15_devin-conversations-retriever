@@ -644,6 +644,351 @@ def test_cli_export_dialogue_excludes_non_dialogue_steps(
     assert "Fais le smoke test" in out
 
 
+
+@pytest.fixture
+def multi_checkpoint_db(tmp_path: Path) -> Path:
+    """Create a DB with detailed steps, a lateral branch, and two checkpoints."""
+    import json as _json
+
+    db = tmp_path / "multi-checkpoint.db"
+    idx = Indexer(db_path=db)
+    idx.init_schema()
+    tool_calls = _json.dumps([
+        {
+            "id": "tc-read",
+            "name": "read_file",
+            "arguments": {"path": "src/app.py"},
+        }
+    ])
+    traj = TrajectoryInfo(
+        trajectory_id="traj-multi-checkpoint",
+        cascade_id="cascade-multi-checkpoint",
+        trajectory_type=1,
+        source=2,
+        project_path="/home/user/projects/audit-mode",
+        git_branch="main",
+        model="test-model",
+        steps=[
+            StepInfo(
+                index=0,
+                type=0,
+                status=1,
+                variant_field=19,
+                content_text="AUDIT_USER_PROMPT",
+                role="user",
+                on_main_chain=1,
+            ),
+            StepInfo(
+                index=1,
+                type=0,
+                status=1,
+                variant_field=20,
+                content_text="AUDIT_ASSISTANT_RESPONSE",
+                thinking="AUDIT_THINKING",
+                tool_calls_json=tool_calls,
+                role="assistant",
+                on_main_chain=1,
+            ),
+            StepInfo(
+                index=2,
+                type=0,
+                status=1,
+                variant_field=37,
+                content_text="AUDIT_TOOL_RESULT",
+                role="tool",
+                tool_call_id="tc-read",
+                on_main_chain=1,
+            ),
+            StepInfo(
+                index=3,
+                type=0,
+                status=1,
+                variant_field=20,
+                content_text="AUDIT_LATERAL_BRANCH",
+                role="assistant",
+                on_main_chain=0,
+            ),
+            StepInfo(
+                index=4,
+                type=0,
+                status=1,
+                variant_field=20,
+                content_text="AUDIT_FINAL_RESPONSE",
+                role="assistant",
+                on_main_chain=1,
+            ),
+        ],
+        checkpoints=[
+            CheckpointInfo(
+                step_index=1,
+                checkpoint_index=0,
+                user_intent="EARLY_USER_INTENT",
+                session_summary="EARLY_SESSION_SUMMARY",
+                code_change_summary="EARLY_CODE_CHANGE",
+                memory_summary="EARLY_MEMORY",
+                edited_files=["src/early.py"],
+            ),
+            CheckpointInfo(
+                step_index=4,
+                checkpoint_index=1,
+                user_intent="LAST_USER_INTENT",
+                session_summary="LAST_SESSION_SUMMARY",
+                code_change_summary="LAST_CODE_CHANGE",
+                memory_summary="LAST_MEMORY",
+                edited_files=["src/final.py", "tests/test_final.py"],
+            ),
+        ],
+        rounds=[
+            RoundInfo(
+                round_number=1,
+                prompt="AUDIT_USER_PROMPT",
+                start_step=0,
+                end_step=4,
+            ),
+        ],
+    )
+    idx.index_trajectory(traj, cascade_id="cascade-multi-checkpoint")
+    idx.close()
+    return db
+
+
+def test_cli_export_audit_mode_detailed_steps_last_checkpoint_only(
+    multi_checkpoint_db: Path, capsys: pytest.CaptureFixture[str]
+):
+    """audit mode keeps detailed steps but drops all checkpoints except the last."""
+    ret = main([
+        "--db", str(multi_checkpoint_db), "export", "cascade-multi-checkpoint",
+        "--no-sync", "--mode", "audit",
+    ])
+    assert ret == 0
+    out = capsys.readouterr().out
+
+    # Detailed step content is retained.
+    assert "AUDIT_USER_PROMPT" in out
+    assert "AUDIT_ASSISTANT_RESPONSE" in out
+    assert "AUDIT_THINKING" in out
+    assert "Tool call: read_file" in out
+    assert "src/app.py" in out
+    assert "AUDIT_TOOL_RESULT" in out
+    assert "AUDIT_FINAL_RESPONSE" in out
+
+    # Only the final checkpoint is rendered.
+    assert "EARLY_SESSION_SUMMARY" not in out
+    assert "EARLY_CODE_CHANGE" not in out
+    assert "EARLY_MEMORY" not in out
+    assert "src/early.py" not in out
+    assert "LAST_SESSION_SUMMARY" in out
+    assert "LAST_CODE_CHANGE" in out
+    assert "LAST_MEMORY" in out
+    assert "src/final.py" in out
+    assert out.count("### Checkpoint at step") == 1
+    assert "Mode**: audit" in out
+
+
+def test_cli_export_audit_differs_from_full_on_multi_checkpoints(
+    multi_checkpoint_db: Path, capsys: pytest.CaptureFixture[str]
+):
+    """full mode renders every checkpoint while audit renders only the last one."""
+    ret = main([
+        "--db", str(multi_checkpoint_db), "export", "cascade-multi-checkpoint",
+        "--no-sync", "--mode", "full",
+    ])
+    assert ret == 0
+    full_out = capsys.readouterr().out
+
+    ret = main([
+        "--db", str(multi_checkpoint_db), "export", "cascade-multi-checkpoint",
+        "--no-sync", "--mode", "audit",
+    ])
+    assert ret == 0
+    audit_out = capsys.readouterr().out
+
+    assert "EARLY_SESSION_SUMMARY" in full_out
+    assert "LAST_SESSION_SUMMARY" in full_out
+    assert full_out.count("### Checkpoint at step") == 2
+    assert "EARLY_SESSION_SUMMARY" not in audit_out
+    assert "LAST_SESSION_SUMMARY" in audit_out
+    assert audit_out.count("### Checkpoint at step") == 1
+
+
+def test_cli_export_summary_mode_metadata_structure_last_checkpoint_only(
+    multi_checkpoint_db: Path, capsys: pytest.CaptureFixture[str]
+):
+    """summary mode contains metadata, structure, and only the last checkpoint."""
+    ret = main([
+        "--db", str(multi_checkpoint_db), "export", "cascade-multi-checkpoint",
+        "--no-sync", "--mode", "summary",
+    ])
+    assert ret == 0
+    out = capsys.readouterr().out
+
+    # Metadata and structure are present.
+    assert "cascade-multi-checkpoint" in out
+    assert "Mode**: summary" in out
+    assert "## Structure" in out
+    assert "- **Steps**: 5" in out
+    assert "- **Rounds**: 1" in out
+    assert "- **Checkpoints**: 2" in out
+
+    # Last checkpoint content is present, including edited files.
+    assert "## Last checkpoint" in out
+    assert "LAST_SESSION_SUMMARY" in out
+    assert "LAST_CODE_CHANGE" in out
+    assert "LAST_MEMORY" in out
+    assert "src/final.py" in out
+    assert "tests/test_final.py" in out
+
+    # Steps, rounds, tool details, and earlier checkpoints are absent.
+    assert "## Round" not in out
+    assert "AUDIT_USER_PROMPT" not in out
+    assert "AUDIT_ASSISTANT_RESPONSE" not in out
+    assert "AUDIT_THINKING" not in out
+    assert "Tool call: read_file" not in out
+    assert "AUDIT_TOOL_RESULT" not in out
+    assert "EARLY_SESSION_SUMMARY" not in out
+    assert out.count("### Checkpoint at step") == 1
+
+
+def test_cli_export_audit_full_tree_interaction(
+    multi_checkpoint_db: Path, capsys: pytest.CaptureFixture[str]
+):
+    """audit follows full mode branch selection: main chain by default, all with --full-tree."""
+    ret = main([
+        "--db", str(multi_checkpoint_db), "export", "cascade-multi-checkpoint",
+        "--no-sync", "--mode", "audit",
+    ])
+    assert ret == 0
+    main_only = capsys.readouterr().out
+    assert "AUDIT_LATERAL_BRANCH" not in main_only
+
+    ret = main([
+        "--db", str(multi_checkpoint_db), "export", "cascade-multi-checkpoint",
+        "--no-sync", "--mode", "audit", "--full-tree",
+    ])
+    assert ret == 0
+    full_tree = capsys.readouterr().out
+    assert "AUDIT_LATERAL_BRANCH" in full_tree
+    assert "~branch" in full_tree
+
+
+def test_cli_export_full_full_tree_interaction(
+    multi_checkpoint_db: Path, capsys: pytest.CaptureFixture[str]
+):
+    """full mode keeps lateral branches out by default and includes them with --full-tree."""
+    base_args = [
+        "--db", str(multi_checkpoint_db), "export", "cascade-multi-checkpoint",
+        "--no-sync", "--mode", "full",
+    ]
+    ret = main(base_args)
+    assert ret == 0
+    main_only = capsys.readouterr().out
+    assert "AUDIT_LATERAL_BRANCH" not in main_only
+
+    ret = main(base_args + ["--full-tree"])
+    assert ret == 0
+    full_tree = capsys.readouterr().out
+    assert "AUDIT_LATERAL_BRANCH" in full_tree
+    assert "~branch" in full_tree
+
+
+def test_cli_export_summary_ignores_full_tree(
+    multi_checkpoint_db: Path, capsys: pytest.CaptureFixture[str]
+):
+    """summary mode has no steps or lateral branches, with or without --full-tree."""
+    base_args = [
+        "--db", str(multi_checkpoint_db), "export", "cascade-multi-checkpoint",
+        "--no-sync", "--mode", "summary",
+    ]
+    ret = main(base_args)
+    assert ret == 0
+    without_full_tree = capsys.readouterr().out
+
+    ret = main(base_args + ["--full-tree"])
+    assert ret == 0
+    with_full_tree = capsys.readouterr().out
+
+    assert with_full_tree == without_full_tree
+    assert "AUDIT_LATERAL_BRANCH" not in with_full_tree
+
+
+def test_cli_export_summary_excludes_pending_questions(
+    pending_question_db: Path, capsys: pytest.CaptureFixture[str]
+):
+    """summary mode stays metadata+structure+checkpoint only, without step-derived sections."""
+    idx = Indexer(db_path=pending_question_db)
+    convs = idx.list_conversations()
+    idx.close()
+    db_id = convs[0]["id"]
+    ret = main([
+        "--db", str(pending_question_db), "export", str(db_id),
+        "--no-sync", "--mode", "summary",
+    ])
+    assert ret == 0
+    out = capsys.readouterr().out
+    assert "Pending questions" not in out
+    assert "Quelle option" not in out
+
+
+@pytest.fixture
+def large_conversation_db(tmp_path: Path) -> Path:
+    """Create a deterministic conversation with 101 main-chain steps."""
+    db = tmp_path / "large.db"
+    idx = Indexer(db_path=db)
+    idx.init_schema()
+    traj = TrajectoryInfo(
+        trajectory_id="traj-large",
+        cascade_id="cascade-large",
+        project_path="/home/user/projects/large",
+        steps=[
+            StepInfo(
+                index=i,
+                type=0,
+                status=1,
+                variant_field=20,
+                content_text=f"large response {i}",
+                role="assistant",
+                on_main_chain=1,
+            )
+            for i in range(101)
+        ],
+        checkpoints=[],
+        rounds=[],
+    )
+    idx.index_trajectory(traj, cascade_id="cascade-large")
+    idx.close()
+    return db
+
+
+def test_cli_export_full_stdout_warns_over_100_main_chain_steps(
+    large_conversation_db: Path, capsys: pytest.CaptureFixture[str]
+):
+    """full export to stdout warns on stderr for conversations over 100 main-chain steps."""
+    ret = main([
+        "--db", str(large_conversation_db), "export", "cascade-large",
+        "--no-sync", "--mode", "full",
+    ])
+    assert ret == 0
+    captured = capsys.readouterr()
+    assert "Warning: full export is" in captured.err
+    assert "lines" in captured.err
+    assert "Consider --mode dialogue or -o file." in captured.err
+
+
+def test_cli_export_full_file_does_not_warn(
+    large_conversation_db: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+):
+    """The size warning is stdout-specific and is not emitted for -o exports."""
+    out_file = tmp_path / "large.md"
+    ret = main([
+        "--db", str(large_conversation_db), "export", "cascade-large",
+        "--no-sync", "--mode", "full", "-o", str(out_file),
+    ])
+    assert ret == 0
+    captured = capsys.readouterr()
+    assert captured.err == ""
+    assert out_file.exists()
+
+
 # --- Phase 2 tests ---
 
 

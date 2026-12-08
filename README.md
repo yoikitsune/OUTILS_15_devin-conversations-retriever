@@ -54,6 +54,11 @@ python3 -m venv .venv
 # Show a specific conversation (prefix matching works)
 ./scripts/dcr-dev show 04a36d38
 
+# Export a conversation (dialogue mode by default on stdout)
+./scripts/dcr-dev export 04a36d38
+./scripts/dcr-dev export 04a36d38 --mode audit
+./scripts/dcr-dev export 04a36d38 --mode summary
+
 # Generate static HTML overview
 ./scripts/dcr-dev html
 
@@ -144,6 +149,17 @@ Search options:
   --date-to DATE       Filter conversations created before DATE
   --no-sync            Skip auto-sync before search
 
+Export options:
+  -o, --output FILE    Write markdown to FILE (default: stdout)
+  --mode MODE          dialogue|audit|summary|full. Defaults: dialogue on
+                       stdout, full with -o. dialogue = user/assistant text;
+                       audit = detailed steps + last checkpoint only;
+                       summary = metadata/structure + last checkpoint only;
+                       full = all steps and all checkpoints.
+  --full-tree          Include lateral branches (dialogue/audit/full;
+                       summary has no steps and is unchanged)
+  --no-sync            Skip auto-sync before exporting
+
 Pack options:
   <ids...>             Optional conversation IDs/UUIDs (default: all devin_local)
   -o, --output FILE    Output path (default: stdout)
@@ -222,11 +238,11 @@ sessions.db → devin_local.py → indexer.py (same unified schema)
 | `devin_local.py` | Devin Local SQLite reader (sessions.db → TrajectoryInfo) | 32 |
 | `indexer.py` | SQLite + FTS5 indexing + sync + archival | 44 |
 | `search.py` | FTS5 search with filters + auto-sync | 26 |
-| `cli.py` | CLI with 12 subcommands | 58 |
+| `cli.py` | CLI with 12 subcommands | 66 |
 | `html_render.py` | Shared HTML rendering (dcr html + dcr serve) | — |
 | `serve.py` | Local HTTP server (dcr serve) — refresh + side drawer | 19 |
 | `pack.py` | Pack/unpack transfer + backup/restore (ADR-0012 + ADR-0013) | 23 |
-| **Total** | | **292** |
+| **Total** | | **373** |
 
 ## Database Schema
 
@@ -287,7 +303,7 @@ sessions.db → devin_local.py → indexer.py (same unified schema)
 │   ├── html_render.py   # Shared HTML rendering (dcr html + dcr serve)
 │   ├── serve.py         # Local HTTP server (dcr serve) — ADR-0010
 │   └── pack.py          # Pack/unpack transfer + backup/restore — ADR-0012 + ADR-0013
-├── tests/            # 292 tests
+├── tests/            # 373 tests
 ├── scripts/
 │   ├── dcr-dev       # Development launcher (DCR_DB_PATH → .dcr-dev/dcr.db)
 │   └── check_devin_schema.py

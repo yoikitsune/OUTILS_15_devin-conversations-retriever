@@ -1,6 +1,6 @@
 # docs/index.md — Source-of-Truth Router
 
-> Last updated: 2026-12-07 (hiérarchie dialogue de la page conversation)
+> Last updated: 2026-12-08 (M9 export modes completed)
 
 ## Project
 
@@ -17,7 +17,7 @@ Windsurf/Devin Desktop stores conversation histories locally. Cascade uses encry
 | [`/AGENTS.md`](../AGENTS.md) | Entry point for AI agents — stack, structure, conventions | First — always |
 | [`/progress.md`](../progress.md) | Living status board — what's done, in progress, blocked | Every session start |
 | [`/docs/architecture.md`](architecture.md) | Technical architecture — modules, data flow, schemas | Before touching code |
-| [`/docs/export-modes-audit.md`](export-modes-audit.md) | Audit of 24 conversations using `dcr export` — usage patterns, friction, mode derivation | Before implementing ADR-0009 |
+| [`/docs/export-modes-audit.md`](export-modes-audit.md) | Audit of 24 conversations using `dcr export` — usage patterns, friction, mode derivation | To understand ADR-0009 mode rationale |
 | [`/docs/decisions/`](decisions/) | Architecture Decision Records (ADRs) | When questioning a design choice |
 | [`/.devin/AGENTS.md`](../.devin/AGENTS.md) | Cascade-specific instructions | When working inside Windsurf |
 
@@ -30,7 +30,7 @@ Windsurf/Devin Desktop stores conversation histories locally. Cascade uses encry
 | [`/src/dcr/devin_local.py`](../src/dcr/devin_local.py) | Devin Local SQLite reader (`sessions.db` → `TrajectoryInfo`, full-tree, `chat_message` JSON) | Completed (M8 Phase 1A) |
 | [`/src/dcr/indexer.py`](../src/dcr/indexer.py) | SQLite + FTS5 indexing with sync() (both sources, full-tree for Devin Local, session kind/origin/workspace capture) + deterministic paginated archive listing and contextual filter options | Completed (M4 + M8 Phase 1A + session filters 2026-12-01 + ADR-0014 pagination 2026-12-03) |
 | [`/src/dcr/search.py`](../src/dcr/search.py) | FTS5 search engine with filters and auto-sync | Completed (M5) |
-| [`/src/dcr/cli.py`](../src/dcr/cli.py) | CLI interface (`dcr`) with 12 subcommands (sync, search, list, show, export, status, html, serve, pack, unpack, backup, restore) | Completed (M6 + chantier `dcr-serve` + ADR-0012 + ADR-0013) |
+| [`/src/dcr/cli.py`](../src/dcr/cli.py) | CLI interface (`dcr`) with 12 subcommands (sync, search, list, show, export, status, html, serve, pack, unpack, backup, restore) | Completed (M6 + M9 export modes + chantier `dcr-serve` + ADR-0012 + ADR-0013) |
 | [`/src/dcr/html_render.py`](../src/dcr/html_render.py) | Shared HTML rendering for `dcr html` (static) + `dcr serve` (interactive) — paginated overview table, page-local sort label, refresh JS, server-side type/project/origin filters, drawer JS, conversation-detail dialogue/accordion hierarchy | Completed (chantier `dcr-serve`, ADR-0010 + ADR-0014 pagination 2026-12-03 + dialogue hierarchy 2026-12-07) |
 | [`/src/dcr/serve.py`](../src/dcr/serve.py) | Local HTTP server (stdlib `http.server`) for interactive overview — paginated/filterable archive API, explicit Refresh sync, side drawer | Completed (chantier `dcr-serve`, ADR-0010 + ADR-0014 pagination 2026-12-03) |
 | [`/src/dcr/pack.py`](../src/dcr/pack.py) | Pack/unpack conversations for transfer between DCR databases (compressed SQLite bundle) + backup/restore | Completed (ADR-0012 + ADR-0013) |
@@ -50,7 +50,7 @@ Windsurf/Devin Desktop stores conversation histories locally. Cascade uses encry
 | [ADR-0006](decisions/0006-devin-local-schema-compat.md) | Devin Local schema compatibility strategy | Accepted |
 | [ADR-0007](decisions/0007-skill-distribution-symlinks.md) | Skill distribution via symlinks (global rule removal) | Accepted (path amended by ADR-0008; CLI companion superseded by ADR-0015) |
 | [ADR-0008](decisions/0008-migrate-xdg-skill-paths.md) | Migration to XDG-convention skill paths | Accepted |
-| [ADR-0009](decisions/0009-export-modes.md) | Export modes based on usage audit | Accepted (implementation pending) |
+| [ADR-0009](decisions/0009-export-modes.md) | Export modes based on usage audit | Accepted (implemented 2026-12-08) |
 | [ADR-0010](decisions/0010-local-http-server.md) | Local HTTP server for interactive overview (`dcr serve`) | Accepted (implemented 2026-08-19) |
 | [ADR-0011](decisions/0011-windows-support.md) | Windows support — platform-aware paths + UTF-8 encoding | Accepted (implemented 2026-09-05) |
 | [ADR-0012](decisions/0012-pack-unpack-transfer.md) | `dcr pack` / `dcr unpack` — transfer conversations between DCR databases | Accepted (implemented 2026-09-05) |
@@ -84,8 +84,11 @@ python scripts/check_devin_schema.py --json  # JSON for CI
 ./scripts/dcr-dev search "file_path" -s tool_calls  # Search tool_calls table
 ./scripts/dcr-dev show 04a36d38       # Show conversation (main chain only)
 ./scripts/dcr-dev show 04a36d38 --full-tree  # Show all steps incl. lateral branches
-./scripts/dcr-dev export 04a36d38     # Export conversation as markdown (thinking in <details>)
-./scripts/dcr-dev export 04a36d38 --full-tree  # Export all steps incl. branches
+./scripts/dcr-dev export 04a36d38     # Export dialogue mode (default on stdout)
+./scripts/dcr-dev export 04a36d38 --mode audit   # Detailed steps + last checkpoint only
+./scripts/dcr-dev export 04a36d38 --mode summary # Metadata/structure + last checkpoint only
+./scripts/dcr-dev export 04a36d38 --mode full    # All steps + all checkpoints
+./scripts/dcr-dev export 04a36d38 --full-tree    # Dialogue export incl. lateral branches
 ./scripts/dcr-dev html                # Generate static HTML overview
 ./scripts/dcr-dev serve               # Launch local HTTP server (paginated overview + explicit refresh sync + drawer)
 ./scripts/dcr-dev serve --port 9000 --open   # Custom port + open browser

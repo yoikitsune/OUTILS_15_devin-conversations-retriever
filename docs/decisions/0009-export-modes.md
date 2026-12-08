@@ -1,6 +1,6 @@
 # ADR-0009: Export Modes Based on Usage Audit
 
-> Status: Accepted
+> Status: Accepted (implemented 2026-12-08)
 > Date: 2026-08-09
 
 ## Context
@@ -108,11 +108,13 @@ Warning: full export is 1.5 MB (32404 lines). Consider --mode dialogue or -o fil
 
 ## Implementation phasing
 
-This ADR is implemented incrementally:
+This ADR was implemented incrementally:
 
-1. **Phase 1 (current)**: `dialogue` mode only — the most urgent fix, addressing 88% of the friction. Default for stdout. `full` remains the behavior when `--mode` is not specified and output is to `-o` file.
-2. **Phase 2 (future)**: `audit` and `summary` modes.
-3. **Phase 3 (future)**: Size warning for `full` mode on stdout.
+1. **Phase 1 (implemented)**: `dialogue` mode — the most urgent fix, addressing 88% of the friction. Default for stdout. `full` remains the behavior when `--mode` is not specified and output is to `-o` file.
+2. **Phase 2 (implemented 2026-12-08)**: `audit` and `summary` modes. `audit` renders the selected detailed steps (including thinking, tool calls, and tool-result steps) but only the last checkpoint; `summary` renders metadata, structure, and the last checkpoint only, without steps/rounds or lateral branches.
+3. **Phase 3 (implemented 2026-12-08)**: size warning for explicit `full` exports to stdout when the conversation has more than 100 main-chain steps. The warning is stderr-only and is not emitted for `-o` file exports.
+
+Implementation note (2026-12-08): `summary` is intentionally strict — the pending-questions section used by step-bearing modes is omitted because the mode is limited to metadata, structure, and the last checkpoint.
 
 ## Future direction: `show`/`export` fusion
 
