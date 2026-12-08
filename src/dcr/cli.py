@@ -631,13 +631,17 @@ def cmd_export(args: argparse.Namespace) -> int:
 
     if mode == "dialogue":
         _export_dialogue(conv, exported_steps, steps_by_index, _add)
+    elif mode == "audit":
+        _export_audit(conv, exported_steps, steps_by_index, _add)
+    elif mode == "summary":
+        _export_summary(conv, _add)
     else:
         _export_full(conv, exported_steps, steps_by_index, _add)
 
     # Pending questions section (mirrors cmd_show). ask_user_question calls
     # without a result are easy to miss in the main flow because Devin Local
     # stores them on a lateral branch — surface them explicitly at the end.
-    pending = _extract_pending_questions(conv)
+    pending = [] if mode == "summary" else _extract_pending_questions(conv)
     if pending:
         _add("---")
         _add()
@@ -662,6 +666,21 @@ def cmd_export(args: argparse.Namespace) -> int:
                 _add()
 
     output = "\n".join(lines)
+
+    if not args.output and mode == "full":
+        main_chain_steps = sum(
+            1
+            for s in all_steps
+            if s.get("on_main_chain") is None or s.get("on_main_chain") == 1
+        )
+        if main_chain_steps > 100:
+            size_mb = len(output.encode("utf-8")) / (1024 * 1024)
+            line_count = output.count("\n") + 1
+            print(
+                f"Warning: full export is {size_mb:.1f} MB ({line_count} lines). "
+                "Consider --mode dialogue or -o file.",
+                file=sys.stderr,
+            )
 
     if args.output:
         out_path = Path(args.output)
@@ -717,17 +736,81 @@ def _export_dialogue(
             _export_step_dialogue(s, add)
 
 
-def _export_full(
+def _last_checkpoint(checkpoints: list[dict]) -> dict | None:
+    """Return the checkpoint with the highest step index, tie-broken by checkpoint index."""
+    if not checkpoints:
+        return None
+    return max(
+        checkpoints,
+        key=lambda cp: (
+            cp.get("step_index") if cp.get("step_index") is not None else -1,
+            cp.get("checkpoint_index") if cp.get("checkpoint_index") is not None else -1,
+        ),
+    )
+
+
+def _checkpoint_edited_files(cp: dict) -> list[str]:
+    """Normalize checkpoint edited files from the DB string or summary-primitive list."""
+    edited = cp.get("edited_files")
+    if isinstance(edited, str):
+        return [f.strip() for f in edited.splitlines() if f.strip()]
+    if isinstance(edited, list):
+        return [str(f).strip() for f in edited if str(f).strip()]
+    return []
+
+
+def _export_checkpoint(cp: dict, add: callable) -> None:
+    """Export one checkpoint as markdown."""
+    add(f"### Checkpoint at step {cp['step_index']}")
+    add()
+    if cp.get("user_intent"):
+        add(f"**User intent:**")
+        add()
+        add(cp["user_intent"])
+        add()
+    if cp.get("session_summary"):
+        add(f"**Session summary:**")
+        add()
+        add(cp["session_summary"])
+        add()
+    if cp.get("code_change_summary"):
+        add(f"**Code changes:**")
+        add()
+        add(cp["code_change_summary"])
+        add()
+    if cp.get("memory_summary"):
+        add(f"**Memory:**")
+        add()
+        add(cp["memory_summary"])
+        add()
+    edited_files = _checkpoint_edited_files(cp)
+    if edited_files:
+        add(f"**Edited files:**")
+        add()
+        for f in edited_files:
+            add(f"- `{f}`")
+        add()
+
+
+def _export_checkpoints(checkpoints: list[dict], add: callable) -> None:
+    """Export a checkpoint section as markdown."""
+    if not checkpoints:
+        return
+    add("---")
+    add()
+    add("## Checkpoints")
+    add()
+    for cp in checkpoints:
+        _export_checkpoint(cp, add)
+
+
+def _export_detailed_steps(
     conv: dict,
     exported_steps: list[dict],
     steps_by_index: dict[int, dict],
     add: callable,
 ) -> None:
-    """Export conversation in full mode — all steps, thinking, tool calls, checkpoints.
-
-    This is the original export behaviour (pre-ADR-0009).
-    """
-    # Rounds with their steps
+    """Export rounds and detailed steps shared by full and audit modes."""
     rounds = conv.get("rounds", [])
     if rounds:
         for rnd in rounds:
@@ -758,43 +841,53 @@ def _export_full(
         for s in exported_steps:
             _export_step(s, add)
 
-    # Checkpoints
-    checkpoints = conv.get("checkpoints", [])
-    if checkpoints:
+
+def _export_full(
+    conv: dict,
+    exported_steps: list[dict],
+    steps_by_index: dict[int, dict],
+    add: callable,
+) -> None:
+    """Export conversation in full mode — all steps, thinking, tool calls, checkpoints.
+
+    This is the original export behaviour (pre-ADR-0009).
+    """
+    _export_detailed_steps(conv, exported_steps, steps_by_index, add)
+    _export_checkpoints(conv.get("checkpoints", []), add)
+
+
+def _export_audit(
+    conv: dict,
+    exported_steps: list[dict],
+    steps_by_index: dict[int, dict],
+    add: callable,
+) -> None:
+    """Export conversation in audit mode — detailed steps plus only the last checkpoint.
+
+    Thinking, tool calls, command results, and lateral branches follow the same
+    step-selection rules as full mode (ADR-0009 phase 2).
+    """
+    _export_detailed_steps(conv, exported_steps, steps_by_index, add)
+    last = _last_checkpoint(conv.get("checkpoints", []))
+    _export_checkpoints([last] if last else [], add)
+
+
+def _export_summary(conv: dict, add: callable) -> None:
+    """Export metadata, structure, and the last checkpoint only (ADR-0009)."""
+    add("## Structure")
+    add()
+    add(f"- **Steps**: {conv['step_count']}")
+    add(f"- **Rounds**: {conv['round_count']}")
+    add(f"- **Checkpoints**: {conv['checkpoint_count']}")
+    add()
+
+    last = _last_checkpoint(conv.get("checkpoints", []))
+    if last is not None:
         add("---")
         add()
-        add("## Checkpoints")
+        add("## Last checkpoint")
         add()
-        for cp in checkpoints:
-            add(f"### Checkpoint at step {cp['step_index']}")
-            add()
-            if cp.get("user_intent"):
-                add(f"**User intent:**")
-                add()
-                add(cp["user_intent"])
-                add()
-            if cp.get("session_summary"):
-                add(f"**Session summary:**")
-                add()
-                add(cp["session_summary"])
-                add()
-            if cp.get("code_change_summary"):
-                add(f"**Code changes:**")
-                add()
-                add(cp["code_change_summary"])
-                add()
-            if cp.get("memory_summary"):
-                add(f"**Memory:**")
-                add()
-                add(cp["memory_summary"])
-                add()
-            if cp.get("edited_files"):
-                add(f"**Edited files:**")
-                add()
-                for f in cp["edited_files"].split("\n"):
-                    if f.strip():
-                        add(f"- `{f.strip()}`")
-                add()
+        _export_checkpoint(last, add)
 
 
 def cmd_status(args: argparse.Namespace) -> int:

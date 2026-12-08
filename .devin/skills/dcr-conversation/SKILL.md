@@ -72,7 +72,14 @@ Une fois la conversation identifiée (par son ID numérique dans la liste de ré
 # Pas de thinking, pas de tool calls, pas de checkpoints. Compact, adapté au contexte.
 dcr export <ID>
 
-# Export complet (thinking + tool_calls + checkpoints) — explicite car le défaut stdout est dialogue
+# Export audit — steps détaillées (thinking + tool_calls + résultats) mais seulement le dernier checkpoint
+# À privilégier pour analyser une procédure sans le bruit O(N²) des checkpoints intermédiaires
+dcr export <ID> --mode audit
+
+# Export summary — métadonnées + structure + dernier checkpoint seulement (aucune step/round)
+dcr export <ID> --mode summary
+
+# Export complet (toutes les steps + tous les checkpoints) — explicite car le défaut stdout est dialogue
 dcr export <ID> --mode full
 
 # Export complet vers fichier (le défaut -o est full)
@@ -90,8 +97,10 @@ dcr show <ID>
 Selon la demande de l'utilisateur :
 
 - **Résumé court** : injecter le titre + les 3-5 premiers résultats de `dcr search` (snippets)
+- **Vue méta rapide** : injecter le `dcr export <ID> --mode summary` (métadonnées, structure, dernier checkpoint)
 - **Reprendre le travail / comparer** : injecter le `dcr export <ID>` (mode dialogue par défaut — prompts et réponses uniquement)
-- **Analyser / auditer une conversation** : injecter le `dcr export <ID> --mode full` (thinking + tool_calls + checkpoints)
+- **Analyser / auditer une procédure** : injecter le `dcr export <ID> --mode audit` (thinking + tool_calls + résultats, dernier checkpoint seulement)
+- **Exhaustivité archivistique ou petit export** : utiliser `dcr export <ID> --mode full` (toutes les steps + tous les checkpoints)
 - **Conversation spécifique (aperçu)** : injecter le `dcr show <ID>` (aperçu terminal structuré)
 
 **Choix du mode d'export** (ADR-0009) :
@@ -99,8 +108,12 @@ Selon la demande de l'utilisateur :
 | Besoin | Mode | Commande |
 |---|---|---|
 | Reprendre le travail, comparer, retrouver le fil | `dialogue` (défaut stdout) | `dcr export <ID>` |
-| Analyser, auditer, debugger une conversation | `full` | `dcr export <ID> --mode full` |
+| Vue méta rapide, état final, dernier checkpoint | `summary` | `dcr export <ID> --mode summary` |
+| Analyser, auditer, debugger une procédure | `audit` | `dcr export <ID> --mode audit` |
+| Exhaustivité complète (petites conversations, archive brute) | `full` | `dcr export <ID> --mode full` |
 | Exporter pour traitement externe (fichier) | `full` (défaut -o) | `dcr export <ID> -o file.md` |
+
+`--full-tree` s'applique aux modes qui rendent des steps (`dialogue`, `audit`, `full`) ; `summary` ne rend ni steps ni branches. Un export `full` vers stdout de plus de 100 steps main-chain émet un warning stderr avec sa taille — préférer `dialogue`, `audit` ou `-o`.
 
 **Format d'injection** :
 
@@ -127,9 +140,11 @@ Selon la demande de l'utilisateur :
 | `dcr show <ID>` | Aperçu d'une conversation | Étape 3 — aperçu rapide |
 | `dcr show <ID> --full-tree` | Toutes les steps (branches) | Étape 3 — voir les regenerations |
 | `dcr export <ID>` | Export dialogue (défaut stdout) — user + assistant | Étape 3 — reprendre, comparer |
-| `dcr export <ID> --mode full` | Export complet — thinking + tools + checkpoints | Étape 3 — analyser, auditer |
+| `dcr export <ID> --mode summary` | Métadonnées + structure + dernier checkpoint | Étape 3 — vue méta rapide |
+| `dcr export <ID> --mode audit` | Steps détaillées + dernier checkpoint seulement | Étape 3 — analyser, auditer |
+| `dcr export <ID> --mode full` | Export complet — toutes steps + tous checkpoints | Étape 3 — exhaustivité/archivage |
 | `dcr export <ID> -o file.md` | Export complet vers fichier (défaut -o = full) | Étape 3 — traitement externe |
-| `dcr export <ID> --full-tree` | Export avec branches latérales | Étape 3 — tout inclure |
+| `dcr export <ID> --full-tree` | Export avec branches latérales | Étape 3 — tout inclure dans un mode à steps |
 | `dcr status` | Stats de l'archive | Vérifier l'état de l'archive |
 
 ## IDs : ce qu'il faut savoir
@@ -145,6 +160,7 @@ Selon la demande de l'utilisateur :
 - Les conversations Cascade (`.pb`) n'ont pas de `thinking`/`tool_calls` (enrichissement annulé — Phase 1B)
 - Les conversations Devin Local ont `thinking` et `tool_calls` (capturés en Phase 1A)
 - `--full-tree` peut générer beaucoup de contenu (branches latérales) — utiliser avec parcimonie dans le contexte
+- `--mode full` peut être très volumineux à cause des checkpoints intermédiaires ; pour un audit de procédure, préférer `--mode audit` qui conserve les steps détaillées mais ne garde que le dernier checkpoint
 
 ## Exemples
 
